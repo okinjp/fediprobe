@@ -108,9 +108,9 @@ Mastodon のアプリ登録(`POST /api/v1/apps`)は probe しない。最初の�
 
 # 次版(schema 1)— 調査を反映した仕様案
 
-ここから下は 2026-12 の調査(`docs/SURVEY-2026-12.md`、FediDB 上位 50 と互換実装、約 70 ホスト)を反映した次版の仕様。各項目に状態を付ける。**[合意]** は決定済みで、ベクタを足して Go・PHP に実装する。**[案]** は未確定。実装した項目は上の 1〜8 節へ移し、ここから消す。
+ここから下は 2026-12 の調査(`docs/SURVEY-2026-12.md`、FediDB 上位 50 と互換実装、約 70 ホスト)を反映した次版の仕様。2026-12-06 06:01 に全項目が合意された(未確定だった項目は推奨案で確定)。ベクタを足して Go・PHP に実装する。実装した項目は上の 1〜8 節へ移し、ここから消す。
 
-## 9. 調査から決まった原則 [合意]
+## 9. 調査から決まった原則 
 
 1. **実装名で分岐しない**。fork や互換実装(Elythia、Seiran、Firefish、kmyblue、vutuv など)は名乗りが当てにならず、また増え続ける。判定は機能 probe だけで行い、NodeInfo の名前は記録と説明に使う
 2. **自己申告の版は判定に使わない**。互換実装は Mastodon の古い版を名乗る(Pleroma は `2.7.2 (compatible; …)`、Pixelfed は `3.5.3`、fedibird は `4.2.13`)
@@ -118,7 +118,7 @@ Mastodon のアプリ登録(`POST /api/v1/apps`)は probe しない。最初の�
 4. **未対応は NodeInfo で説明できる**。Lemmy、PeerTube、NodeBB などを識別するための probe は足さない
 5. **リダイレクトするホストは代表にしない**。移転・終了の途中のことがある。調査では同じ実装の別サーバーを選ぶ
 
-## 10. Mastodon 系の段階 [合意]
+## 10. Mastodon 系の段階 
 
 `api=mastodon` の結果に `mastodon_stage` を付ける。段階は「少なくともここまで」を表す下限で、上の段階は下を含む。
 
@@ -129,10 +129,10 @@ Mastodon のアプリ登録(`POST /api/v1/apps`)は probe しない。最初の�
 | `metadata` | `oauth_metadata=yes` | メタデータのエンドポイント・scope 一覧・PKCE |
 | `api_versions` | v2 instance の `api_versions.mastodon` が数値 | その数値をそのまま返す(解釈しない) |
 
-- 順番: `mastodon_htl=yes` → `oauth_metadata` →(メタデータが無いときだけ)`GET /api/v2/instance`。メタデータがあれば v2 は読まない([案] 機能の問い合わせで必要になったときに読む。13 節)
+- 順番: `mastodon_htl=yes` → `oauth_metadata` →(メタデータが無いときだけ)`GET /api/v2/instance`。メタデータがあれば v2 は読まない(機能の問い合わせで必要になったときに読む。13 節)
 - 実測: v1 は Pleroma・Akkoma・takahe・wafrn、metadata 無し v2 は Pixelfed・fedibird・GoToSocial、metadata は Mastodon・kmyblue・hollo・vutuv など、api_versions は bridgy-fed・kmyblue
 
-## 11. IndieAuth [合意]
+## 11. IndieAuth 
 
 Misskey も Mastodon も `yes` でないときだけ試す第 3 の系統。
 
@@ -140,17 +140,17 @@ Misskey も Mastodon も `yes` でないときだけ試す第 3 の系統。
 - `indieauth-metadata` があればそれを読む(同じホストのときだけ)
 - 結果は `api=""`、`auth=indieauth`。API の系統は分からない(Micro.blog は独自、WordPress はプラグイン次第)ので、方式だけを返す
 - client_id はアプリの URL。アカウントはホストではなくブログの URL
-- [案] `Resolve` が URL 入力(パス付き)を受けるか。今は 1 節でパスをエラーにしている
+- 入力は今までどおりホストだけ(1 節)。IndieAuth はそのホストのホームページを見る。ブログ URL を扱うのはアプリ側
 
-## 12. 応答の読み方の追加 [一部合意]
+## 12. 応答の読み方の追加 
 
-- [合意・実装済み 8e07695] Content-Type はメディアタイプ部分だけで判断する(NodeInfo の引用符なし `profile=` 対策)
-- [案] 401 の本文が JSON として正しく、Mastodon の `{"error": "..."}` 形なら、Content-Type が `text/plain` でも `yes` にする(Mitra)。`text/html` で本文が空の 401(snac)は区別できないので `unknown` のまま
-- [案] 3xx で `Location` が別ホスト・サブドメインなら、追わずに `redirect_to` として記録する(apex → www、GoToSocial、Akkoma)。判定は `no` のまま。アプリが利用者に確認して改めて `Resolve` する
+- Content-Type はメディアタイプ部分だけで判断する(NodeInfo の引用符なし `profile=` 対策)
+- 401 の本文が JSON として正しく、Mastodon の `{"error": "..."}` 形なら、Content-Type が `text/plain` でも `yes` にする(Mitra)。`text/html` で本文が空の 401(snac)は区別できないので `unknown` のまま
+- 3xx で `Location` が別ホスト・サブドメインなら、追わずに `redirect_to` として記録する(apex → www、GoToSocial、Akkoma)。判定は `no` のまま。アプリが利用者に確認して改めて `Resolve` する
 
 ## 13. 参考情報 `info` と機能 `features`
 
-### `info` [合意]
+### `info` 
 
 判定に使わない参考情報。追加のリクエストはせず、読んだものだけを入れる。
 
@@ -167,7 +167,7 @@ Misskey も Mastodon も `yes` でないときだけ試す第 3 の系統。
 
 別ホストを指す NodeInfo は読まず、`nodeinfo: other_host` と記録する。文字列は 1 項目 200 文字、配列は 32 個まで。
 
-### `features` [案]
+### `features`
 
 クライアントが要る機能の有無。判定とは別に、アプリが求めたときだけ API 系統ごとに 1 回問い合わせる。
 
@@ -178,24 +178,28 @@ Misskey も Mastodon も `yes` でないときだけ試す第 3 の系統。
 
 絵文字一覧そのものは持たない(数百 KiB になる)。有無と取得先だけ。
 
-## 14. 再取得の間隔 [一部合意]
+## 14. 再取得の間隔 
 
 | 記録 | 間隔 |
 |---|---|
-| auth が決まった | 7 日 [合意] |
-| 未対応 | 1 日 [合意] |
-| `undetermined` | 1 時間 [合意] |
-| NodeInfo の文書 | [案] 1 日。`Cache-Control: max-age` が長ければそれに従い、上限 7 日 |
-| `/.well-known/nodeinfo` | [案] max-age に従い、上限 7 日。文書の場所しか書いていないため |
+| auth が決まった | 7 日 |
+| 未対応 | 1 日 |
+| `undetermined` | 1 時間 |
+| NodeInfo の文書 | 1 日。`Cache-Control: max-age` が長ければそれに従い、上限 7 日 |
+| `/.well-known/nodeinfo` | max-age に従い、上限 7 日。文書の場所しか書いていないため |
 
-- [案] ETag か Last-Modified があれば条件付きで取る(実測で 304 を返したのは 20 台中 6 台。Mastodon 系、PeerTube、wafrn)。304 なら確認時刻だけ更新
-- [案] NodeInfo の name か version が前回と違えば、判定の記録を間隔を待たずに失効させる。名前で分岐するのではなく「変化」を合図にするだけ
+- ETag か Last-Modified があれば条件付きで取る(実測で 304 を返したのは 20 台中 6 台。Mastodon 系、PeerTube、wafrn)。304 なら確認時刻だけ更新
+- NodeInfo の name か version が前回と違えば、判定の記録を間隔を待たずに失効させる。名前で分岐するのではなく「変化」を合図にするだけ
 - ログイン失敗などでアプリが食い違いを報告したら失効させる(`Invalidate`、docs/API.md)
 
-## 15. 保存形式 schema 1 [合意]
+## 15. 非公開アドレスの許可
+
+標準では 2 節どおり拒否する。呼び出し側がオプション(Go: `Options.AllowPrivate`、PHP: コンストラクタ引数)で明示したときだけ、`addresses.json` の `blocked` に入るアドレスへも接続する(自前の LAN 内サーバーやテスト用)。許可しても記録は通常どおり行い、`non_public` は立てない。既定値は拒否で、CLI もフラグ(`-allow-private`)を付けたときだけ許可する。
+
+## 16. 保存形式 schema 1 
 
 Store の JSON に `"schema": 1` を入れ、Go と PHP で同じ形にする。ホストごとに判定・段階・OAuth エンドポイント(`source: metadata | convention`)・`info`・probe ごとの結果・時刻を持つ。時刻は RFC 3339 の UTC、値が無いときはキーごと省く。
 
-## 16. 足すベクタ
+## 17. 足すベクタ
 
-pixelfed、bridgy-fed、lemmy、peertube、pleroma(v1)、fedibird(v2、メタデータなし)、iceshrimp-net(メタデータあり、PKCE なし)、meisskey(サインイン方式なし)、firefish、mitra(text/plain の JSON 401)、snac(未判定)、redirect-to-www、redirect-to-subdomain、indieauth、nodeinfo-conditional-304、nodeinfo-version-changed
+pixelfed、bridgy-fed、lemmy、peertube、pleroma(v1)、fedibird(v2、メタデータなし)、iceshrimp-net(メタデータあり、PKCE なし)、meisskey(サインイン方式なし)、firefish、mitra(text/plain の JSON 401)、snac(未判定)、redirect-to-www、redirect-to-subdomain、indieauth、nodeinfo-conditional-304、nodeinfo-version-changed、allow-private(許可時に接続する)
