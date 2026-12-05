@@ -1,0 +1,40 @@
+{
+  "name": "friendica",
+  "description": "Friendica(ien.okin-jp.net で実測): Misskey パスは 404 HTML、HTL 401、メタデータは 501 JSON",
+  "responses": {
+    "GET /api/v1/timelines/home": {
+      "status": 401,
+      "content_type": "application/json; charset=utf-8",
+      "body": "{\"error\":\"This API requires login\",\"error_description\":\"This API requires login\",\"code\":\"401 Unauthorized\"}"
+    },
+    "GET /.well-known/oauth-authorization-server": {
+      "status": 501,
+      "content_type": "application/json; charset=utf-8",
+      "body": "{\"error\":\"not implemented\"}"
+    }
+  },
+  "default": {
+    "status": 404,
+    "content_type": "text/html; charset=utf-8",
+    "body": "<!DOCTYPE html><html></html>"
+  },
+  "expect": {
+    "api": "mastodon",
+    "auth": "mastodon-oauth",
+    "oauth_metadata": false,
+    "pkce_s256": false,
+    "undetermined": false,
+    "software": "",
+    "version": "",
+    "probes": {
+      "misskey_htl": "no",
+      "mastodon_htl": "yes",
+      "oauth_metadata": "no"
+    },
+    "requests": [
+      "POST /api/notes/timeline",
+      "GET /api/v1/timelines/home",
+      "GET /.well-known/oauth-authorization-server"
+    ]
+  }
+}

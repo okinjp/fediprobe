@@ -21,6 +21,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"syscall"
@@ -120,19 +121,34 @@ func publicOnly(network, address string, _ syscall.RawConn) error {
 	return nil
 }
 
-// Public reports whether ip is a globally routable unicast address.
+// blocked lists the non-public ranges (spec/addresses.json).
+var blocked = func() []netip.Prefix {
+	var ps []netip.Prefix
+	for _, s := range []string{
+		"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
+		"192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24",
+		"203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
+		"::/128", "::1/128", "64:ff9b::/96", "100::/64", "2001:db8::/32", "fc00::/7", "fe80::/10", "ff00::/8",
+	} {
+		ps = append(ps, netip.MustParsePrefix(s))
+	}
+	return ps
+}()
+
+// Public reports whether ip may be contacted: not in any non-public range.
+// An IPv4-mapped IPv6 address is judged as IPv4.
 func Public(ip net.IP) bool {
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsMulticast() || ip.IsUnspecified() || ip.IsInterfaceLocalMulticast() {
+	a, ok := netip.AddrFromSlice(ip)
+	if !ok {
 		return false
 	}
-	// 100.64.0.0/10 (CGNAT) and 0.0.0.0/8 are not covered above
-	if v4 := ip.To4(); v4 != nil {
-		if v4[0] == 0 || (v4[0] == 100 && v4[1]&0xc0 == 64) {
+	a = a.Unmap()
+	for _, p := range blocked {
+		if p.Contains(a) {
 			return false
 		}
 	}
-	return ip.IsGlobalUnicast()
+	return true
 }
 
 // NormalizeHost turns "Host", "https://host/", "@user@host" or "user@host"
@@ -147,7 +163,8 @@ func NormalizeHost(in string) (string, error) {
 		s = "https://" + s
 	}
 	u, err := url.Parse(s)
-	if err != nil || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" {
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil ||
+		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || strings.Contains(s, "#") {
 		return "", fmt.Errorf("fediprobe: not a host: %q", in)
 	}
 	return strings.ToLower(u.Host), nil
@@ -270,6 +287,8 @@ func decide(c *Caps) {
 func (r *probeRun) miauth(ctx context.Context) string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
+	b[6] = b[6]&0x0f | 0x40 // UUID v4
+	b[8] = b[8]&0x3f | 0x80
 	id := hex.EncodeToString(b)
 	id = id[:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:]
 	st, body, out := r.do(ctx, http.MethodPost, "/api/miauth/"+id+"/check", "{}")

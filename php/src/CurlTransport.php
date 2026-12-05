@@ -1,0 +1,113 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Fediprobe;
+
+/**
+ * Transport over ext-curl: resolves the host itself, refuses non-public
+ * addresses and pins curl to the addresses it checked (no second lookup),
+ * follows no redirects, uses no proxy, and reads at most 256 KiB.
+ */
+final class CurlTransport implements Transport
+{
+    private const BODY_LIMIT = 256 << 10;
+
+    /** @var \Closure(string):bool */
+    private \Closure $allow;
+
+    /**
+     * @param float $timeout seconds, per request
+     * @param (callable(string):bool)|null $allowAddress default Host::isPublic; tests only
+     */
+    public function __construct(private readonly float $timeout = 10.0, ?callable $allowAddress = null)
+    {
+        $this->allow = \Closure::fromCallable($allowAddress ?? [Host::class, 'isPublic']);
+    }
+
+    public function send(string $method, string $url, ?string $body, array $headers): Response
+    {
+        $u = parse_url($url);
+        if ($u === false || !isset($u['host'], $u['scheme'])) {
+            throw new NetworkError('bad url: ' . $url);
+        }
+        $name = trim($u['host'], '[]');
+        $port = $u['port'] ?? ($u['scheme'] === 'http' ? 80 : 443);
+        $addrs = array_values(array_filter($this->resolve($name), $this->allow));
+        if ($addrs === []) {
+            throw new BlockedAddress('fediprobe: non-public address: ' . $name);
+        }
+        $pin = array_map(fn (string $a) => str_contains($a, ':') ? '[' . $a . ']' : $a, $addrs);
+
+        $buf = '';
+        $truncated = false;
+        $ct = '';
+        $h = [];
+        foreach ($headers as $k => $v) {
+            $h[] = $k . ': ' . $v;
+        }
+        $h[] = 'Expect:';
+        $ch = curl_init();
+        curl_setopt_array($ch, [
+            CURLOPT_URL => $url,
+            CURLOPT_CUSTOMREQUEST => $method,
+            CURLOPT_HTTPHEADER => $h,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_PROXY => '',
+            CURLOPT_PROTOCOLS => CURLPROTO_HTTPS | CURLPROTO_HTTP,
+            CURLOPT_RESOLVE => [$name . ':' . $port . ':' . implode(',', $pin)],
+            CURLOPT_CONNECTTIMEOUT_MS => (int) ($this->timeout * 1000),
+            CURLOPT_TIMEOUT_MS => (int) ($this->timeout * 1000),
+            CURLOPT_COOKIEFILE => '',
+            CURLOPT_HEADERFUNCTION => function ($ch, string $line) use (&$ct): int {
+                if (stripos($line, 'content-type:') === 0) {
+                    $ct = trim(substr($line, 13));
+                }
+                return strlen($line);
+            },
+            CURLOPT_WRITEFUNCTION => function ($ch, string $data) use (&$buf, &$truncated): int {
+                $buf .= $data;
+                if (strlen($buf) > self::BODY_LIMIT) {
+                    $buf = substr($buf, 0, self::BODY_LIMIT);
+                    $truncated = true;
+                    return 0; // stop reading
+                }
+                return strlen($data);
+            },
+        ]);
+        if ($body !== null) {
+            curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
+        }
+        $ok = curl_exec($ch);
+        $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        $err = curl_error($ch);
+        if ($ok === false && !($truncated && $status > 0)) {
+            throw new NetworkError($err !== '' ? $err : 'request failed');
+        }
+        return new Response($status, $ct, $buf);
+    }
+
+    /** @return list<string> */
+    private function resolve(string $name): array
+    {
+        if (filter_var($name, FILTER_VALIDATE_IP) !== false) {
+            return [$name];
+        }
+        $out = [];
+        $recs = @dns_get_record($name, DNS_A | DNS_AAAA);
+        foreach ($recs ?: [] as $r) {
+            if (isset($r['ip'])) {
+                $out[] = $r['ip'];
+            } elseif (isset($r['ipv6'])) {
+                $out[] = $r['ipv6'];
+            }
+        }
+        if ($out === []) {
+            $out = @gethostbynamel($name) ?: [];
+        }
+        if ($out === []) {
+            throw new NetworkError('cannot resolve ' . $name);
+        }
+        return array_values(array_unique($out));
+    }
+}

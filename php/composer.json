@@ -1,0 +1,16 @@
+{
+    "name": "okin-jp/fediprobe",
+    "description": "Find which API (Misskey / Mastodon) and sign-in method (MiAuth / OAuth, PKCE) a Fediverse server offers by probing features, not software names.",
+    "type": "library",
+    "require": {
+        "php": ">=8.2",
+        "ext-curl": "*",
+        "ext-json": "*"
+    },
+    "autoload": {
+        "psr-4": {"Fediprobe\\": "src/"}
+    },
+    "scripts": {
+        "test": "php tests/run.php"
+    }
+}

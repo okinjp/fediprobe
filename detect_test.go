@@ -2,11 +2,13 @@ package fediprobe
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -144,35 +146,37 @@ func TestNoRedirect(t *testing.T) {
 }
 
 func TestNormalizeHost(t *testing.T) {
-	for in, want := range map[string]string{
-		"Mi.Okin-JP.net":          "mi.okin-jp.net",
-		"https://mi.okin-jp.net/": "mi.okin-jp.net",
-		"@okin_p@mi.okin-jp.net":  "mi.okin-jp.net",
-		"okin_p@mi.okin-jp.net":   "mi.okin-jp.net",
-		"example.com:8443":        "example.com:8443",
-	} {
+	var spec struct{ Cases map[string]*string }
+	readSpec(t, "spec/hosts.json", &spec)
+	for in, want := range spec.Cases {
 		got, err := NormalizeHost(in)
-		if err != nil || got != want {
-			t.Errorf("%q: got %q %v", in, got, err)
-		}
-	}
-	for _, in := range []string{"", "https://a.example/path", "https://u:p@a.example", "https://a.example/?q=1"} {
-		if _, err := NormalizeHost(in); err == nil {
-			t.Errorf("%q: want error", in)
+		switch {
+		case want == nil && err == nil:
+			t.Errorf("%q: got %q, want error", in, got)
+		case want != nil && (err != nil || got != *want):
+			t.Errorf("%q: got %q %v, want %q", in, got, err, *want)
 		}
 	}
 }
 
 func TestPublic(t *testing.T) {
-	for s, want := range map[string]bool{
-		"8.8.8.8": true, "2001:4860:4860::8888": true,
-		"127.0.0.1": false, "10.0.0.1": false, "192.168.1.1": false, "172.16.0.1": false,
-		"169.254.169.254": false, "100.64.0.1": false, "0.0.0.0": false, "::1": false,
-		"fe80::1": false, "fc00::1": false,
-	} {
+	var spec struct{ Cases map[string]bool }
+	readSpec(t, "spec/addresses.json", &spec)
+	for s, want := range spec.Cases {
 		if Public(net.ParseIP(s)) != want {
 			t.Errorf("%s: want %v", s, want)
 		}
+	}
+}
+
+func readSpec(t *testing.T, path string, v any) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		t.Fatalf("%s: %v", path, err)
 	}
 }
 

@@ -28,3 +28,18 @@ check:
     - go test -race -cover ./...
     - go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
     - CGO_ENABLED=0 go build -trimpath -o /dev/null ./cmd/fediprobe
+
+# The PHP implementation runs the same spec (spec/*.json) on the lowest
+# supported and the newest PHP. Images pinned by digest; update with the tag.
+check-php:
+  stage: test
+  image: $PHP_IMAGE
+  cache: []
+  parallel:
+    matrix:
+      - PHP_IMAGE: php:8.2-cli-bookworm@sha256:97edc14a3ba82f8c310f0f7cc48f877e519f628c3e743cc65ef7c833e882312d
+      - PHP_IMAGE: php:8.5-cli-bookworm@sha256:7594f2ba7a3bfef73dbf26d92b26d7247165a46040dc1950f015a9beb1242ccf
+  script:
+    - php -v
+    - for f in php/src/*.php php/tests/*.php; do php -l "$f" >/dev/null || exit 1; done
+    - php php/tests/run.php

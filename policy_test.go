@@ -42,3 +42,42 @@ func TestPolicyDue(t *testing.T) {
 		}
 	}
 }
+
+func TestPolicySpec(t *testing.T) {
+	var spec struct {
+		Cases []struct {
+			Name     string
+			Record   *string
+			Probed   *int64 `json:"probed_seconds_ago"`
+			NodeInfo *int64 `json:"nodeinfo_seconds_ago"`
+			Stale    bool
+			Expect   struct{ Probe, NodeInfo bool }
+		}
+	}
+	readSpec(t, "spec/policy.json", &spec)
+	now := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
+	for _, c := range spec.Cases {
+		var rec *Record
+		if c.Record != nil {
+			rec = &Record{Caps: Caps{API: APIMisskey, Auth: AuthMiAuth}}
+			switch *c.Record {
+			case "notfound":
+				rec.Caps.Auth = ""
+			case "undetermined":
+				rec.Caps.Auth, rec.Caps.Undetermined = "", true
+			case "nonpublic":
+				rec.Caps = Caps{NonPublic: true}
+			}
+			if c.Probed != nil {
+				rec.ProbedAt = now.Add(-time.Duration(*c.Probed) * time.Second)
+			}
+			if c.NodeInfo != nil {
+				rec.NodeInfoAt = now.Add(-time.Duration(*c.NodeInfo) * time.Second)
+			}
+		}
+		p, ni := DefaultPolicy.Due(rec, now, c.Stale)
+		if p != c.Expect.Probe || ni != c.Expect.NodeInfo {
+			t.Errorf("%s: got probe %v nodeinfo %v, want %+v", c.Name, p, ni, c.Expect)
+		}
+	}
+}

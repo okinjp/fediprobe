@@ -1,0 +1,40 @@
+{
+  "name": "mastodon-public-home",
+  "description": "HTL がトークンなしで配列を返す実装も Mastodon API とみなす",
+  "responses": {
+    "GET /api/v1/timelines/home": {
+      "status": 200,
+      "content_type": "application/json; charset=utf-8",
+      "body": "[]"
+    },
+    "GET /.well-known/oauth-authorization-server": {
+      "status": 404,
+      "content_type": "application/json; charset=utf-8",
+      "body": "{\"error\":\"Record not found\"}"
+    }
+  },
+  "default": {
+    "status": 404,
+    "content_type": "text/html; charset=utf-8",
+    "body": "<!DOCTYPE html><html></html>"
+  },
+  "expect": {
+    "api": "mastodon",
+    "auth": "mastodon-oauth",
+    "oauth_metadata": false,
+    "pkce_s256": false,
+    "undetermined": false,
+    "software": "",
+    "version": "",
+    "probes": {
+      "misskey_htl": "no",
+      "mastodon_htl": "yes",
+      "oauth_metadata": "no"
+    },
+    "requests": [
+      "POST /api/notes/timeline",
+      "GET /api/v1/timelines/home",
+      "GET /.well-known/oauth-authorization-server"
+    ]
+  }
+}

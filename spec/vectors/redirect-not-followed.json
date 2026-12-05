@@ -1,0 +1,28 @@
+{
+  "name": "redirect-not-followed",
+  "description": "リダイレクトは追わず、未対応とみなす",
+  "responses": {},
+  "default": {
+    "status": 302,
+    "content_type": "text/html; charset=utf-8",
+    "body": "",
+    "location": "https://elsewhere.example/"
+  },
+  "expect": {
+    "api": "",
+    "auth": "",
+    "oauth_metadata": false,
+    "pkce_s256": false,
+    "undetermined": false,
+    "software": "",
+    "version": "",
+    "probes": {
+      "misskey_htl": "no",
+      "mastodon_htl": "no"
+    },
+    "requests": [
+      "POST /api/notes/timeline",
+      "GET /api/v1/timelines/home"
+    ]
+  }
+}

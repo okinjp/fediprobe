@@ -2,6 +2,17 @@
 
 Fediverse サーバーが話す API(Misskey / Mastodon)とログイン方式(MiAuth / Misskey OAuth2 / Mastodon OAuth、PKCE の有無)を、**実装名ではなく機能 probe で**判定する Go モジュール。マイナーフォークや互換実装(Elythia、Seiran など)も実装名の一覧に頼らず判定できる。NodeInfo の実装名・バージョンは読むが、判定には使わず記録するだけ。
 
+## 仕様と実装
+
+判定フローは [spec/SPEC.md](spec/SPEC.md) と、言語に依らないテストデータ(`spec/vectors/*.json`: サーバーの応答と期待する判定・リクエスト順、`spec/hosts.json`、`spec/addresses.json`、`spec/policy.json`)で定義する。各実装は同じデータをテストで通す。
+
+| 実装 | 場所 | テスト |
+|---|---|---|
+| Go | リポジトリ直下(`gitlab.com/okin-jp-group/fediprobe`) | `go test ./...` |
+| PHP 8.2 以上(ext-curl) | `php/`(`Fediprobe\` 名前空間) | `php php/tests/run.php`(実 HTTP も php -S で確認) |
+
+新しい実装(フォーク・互換実装)を見つけたら、実測した応答でベクタを足し、両実装で通す。
+
 ## 相手サーバーへの配慮
 
 1 本ずつ順に投げ、分かった時点で止める。probe は何も作らない。
@@ -27,6 +38,17 @@ r := fediprobe.NewResolver(p, &fediprobe.FileStore{Path: "servers.json"}) // Sto
 res, err := r.Resolve(ctx, "@user@example.social", false)
 // res.API: "misskey" | "mastodon" | ""、res.Auth: "miauth" | "misskey-oauth2" | "mastodon-oauth" | ""、res.PKCE
 ```
+
+PHP:
+
+```php
+$p = new Fediprobe\Prober(new Fediprobe\CurlTransport(10.0), 'myapp/1.0 (+https://example.org)');
+$r = new Fediprobe\Resolver($p, new Fediprobe\FileStore(__DIR__ . '/servers.json'));
+[$caps, $cached] = $r->resolve('@user@example.social');
+// $caps->api, $caps->auth, $caps->pkce
+```
+
+PHP の `FileStore` は Go と同じ JSON 形式で、ファイルロックをかけて読み書きする。
 
 `Store`(Get / Put)を実装すれば DB に置ける。共有キャッシュの外部サービスにする場合も、このモジュールに HTTP を被せて共有の `Store` を持たせるだけでよい。
 
