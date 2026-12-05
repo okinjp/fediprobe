@@ -1,0 +1,30 @@
+# fediprobe CI: checks only (a library; the CLI is built to see that it builds).
+# Image pinned by digest, same as fedisum. Update tag and digest together.
+default:
+  image: golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
+
+variables:
+  GOFLAGS: "-mod=readonly"
+  GOPATH: "$CI_PROJECT_DIR/.go"
+  GOCACHE: "$CI_PROJECT_DIR/.cache/go-build"
+
+cache:
+  key: go-$CI_DEFAULT_BRANCH
+  paths: [.go/pkg/mod, .cache/go-build]
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - when: always
+
+check:
+  stage: test
+  script:
+    - go mod verify
+    - test -z "$(gofmt -l $(git ls-files '*.go'))" || { gofmt -l .; exit 1; }
+    - go vet ./...
+    - go test -race -cover ./...
+    - go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+    - CGO_ENABLED=0 go build -trimpath -o /dev/null ./cmd/fediprobe
