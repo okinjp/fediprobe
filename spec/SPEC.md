@@ -27,7 +27,7 @@ Fediverse サーバーが話す API とログイン方式を、実装名では�
 | 404, 405, 410, 501 | `no` |
 | 429, 5xx | `unknown`(打ち切り) |
 | 3xx | `no` |
-| Content-Type が JSON(`application/json` か `+json`)でない、または本文が JSON でない | 401・403 なら `unknown`(WAF・チャレンジページ、打ち切らない)、それ以外は `no`(SPA の 200 HTML など) |
+| Content-Type のメディアタイプ(`;` より前。パラメータが壊れていても型だけで判断する)が JSON(`application/json` か `+json`)でない、または本文が JSON でない | 401・403 なら `unknown`(WAF・チャレンジページ、打ち切らない)、それ以外は `no`(SPA の 200 HTML など) |
 | それ以外 | 各 probe が本文を読む |
 
 「打ち切り」になったら、残りの probe は送らない。

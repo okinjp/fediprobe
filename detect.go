@@ -456,8 +456,13 @@ func (p *Prober) do(ctx context.Context, method, host, path, jsonBody string) (i
 }
 
 func isJSON(ct string) bool {
+	// A bad parameter does not make the type unreadable: NodeInfo servers
+	// (Akkoma, Mobilizon, Funkwhale) send an unquoted profile=http://...#.
 	mt, _, err := mime.ParseMediaType(ct)
-	return err == nil && (mt == "application/json" || strings.HasSuffix(mt, "+json"))
+	if err != nil && !errors.Is(err, mime.ErrInvalidMediaParameter) {
+		return false
+	}
+	return mt == "application/json" || (strings.HasSuffix(mt, "+json") && strings.Contains(mt, "/"))
 }
 
 func misskeyError(body []byte) bool {
