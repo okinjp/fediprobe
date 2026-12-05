@@ -1,9 +1,12 @@
 // Command fediprobe prints which API and sign-in method each Fediverse host
-// offers, one JSON line per host.
+// offers, one JSON line per host (the Server shape of spec/SPEC.md).
 //
-//	fediprobe host...                     probe every host (NodeInfo included)
-//	fediprobe -cache f.json host...       reuse fresh records, record new ones
-//	fediprobe -cache f.json -stats        hosts per software name and API
+//	fediprobe host...                         probe every host (NodeInfo included)
+//	fediprobe -cache f.json host...           reuse fresh records, record new ones
+//	fediprobe -cache f.json -invalidate why host  report the record wrong, then resolve
+//	fediprobe -features host...               also ask for the features
+//	fediprobe -allow-private host...          connect to non-public addresses too
+//	fediprobe -cache f.json -stats            hosts per software name and API
 //
 // Hosts go one at a time.
 package main
@@ -11,6 +14,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -20,17 +24,21 @@ import (
 	"gitlab.com/okin-jp-group/fediprobe"
 )
 
-const userAgent = "fediprobe/0.1 (+https://gitlab.com/okin-jp-group/fediprobe)"
+const userAgent = "fediprobe/0.2 (+https://gitlab.com/okin-jp-group/fediprobe)"
 
 func main() {
-	cache := flag.String("cache", "", "JSON file to keep the results in")
-	stale := flag.Bool("stale", false, "with -cache: treat found records as wrong and probe again")
+	cache := flag.String("cache", "", "JSON file to keep the results in (store schema 1)")
+	invalidate := flag.String("invalidate", "", "with -cache: report the records wrong for this reason before resolving")
+	features := flag.Bool("features", false, "also ask for custom emoji and search")
+	allowPrivate := flag.Bool("allow-private", false, "connect to loopback, private and other non-public addresses too")
 	stats := flag.Bool("stats", false, "with -cache: print hosts per software name and API")
 	timeout := flag.Duration("timeout", 10*time.Second, "per-request timeout")
 	flag.Parse()
 	ctx := context.Background()
 	enc := json.NewEncoder(os.Stdout)
+	enc.SetEscapeHTML(false)
 	p := fediprobe.New(*timeout, userAgent)
+	p.AllowPrivate = *allowPrivate
 
 	if *stats {
 		if *cache == "" {
@@ -43,7 +51,11 @@ func main() {
 		type key struct{ Software, API string }
 		n := map[key]int{}
 		for _, r := range l {
-			n[key{r.Caps.Software, r.Caps.API}]++
+			sw := ""
+			if r.Info != nil && r.Info.Software != nil {
+				sw = r.Info.Software.Name
+			}
+			n[key{sw, r.API}]++
 		}
 		keys := make([]key, 0, len(n))
 		for k := range n {
@@ -60,33 +72,53 @@ func main() {
 		}
 		return
 	}
-	if flag.NArg() == 0 {
-		fmt.Fprintln(os.Stderr, "usage: fediprobe [-cache file.json [-stale]] host... | fediprobe -cache file.json -stats")
+	if flag.NArg() == 0 || (*invalidate != "" && *cache == "") {
+		fmt.Fprintln(os.Stderr, "usage: fediprobe [-cache file.json [-invalidate reason]] [-features] [-allow-private] host... | fediprobe -cache file.json -stats")
 		os.Exit(2)
 	}
 	var r *fediprobe.Resolver
 	if *cache != "" {
 		r = fediprobe.NewResolver(p, &fediprobe.FileStore{Path: *cache})
 	}
+	status := 0
 	for _, in := range flag.Args() {
-		var out any
-		if r != nil {
-			res, err := r.Resolve(ctx, in, *stale)
-			if err != nil {
-				fail(err)
-			}
-			out = res
-		} else {
-			host, err := fediprobe.NormalizeHost(in)
-			if err != nil {
-				fail(err)
-			}
-			out = p.Probe(ctx, host, fediprobe.Options{NodeInfo: true})
+		s, err := resolve(ctx, p, r, in, *invalidate, *features)
+		switch {
+		case errors.Is(err, fediprobe.ErrNonPublic):
+			enc.Encode(map[string]string{"input": in, "error": "non_public"})
+			status = 1
+			continue
+		case err != nil:
+			fail(err)
 		}
-		if err := enc.Encode(out); err != nil {
+		if err := enc.Encode(s); err != nil {
 			fail(err)
 		}
 	}
+	os.Exit(status)
+}
+
+func resolve(ctx context.Context, p *fediprobe.Prober, r *fediprobe.Resolver, in, invalidate string, features bool) (fediprobe.Server, error) {
+	if r != nil {
+		if invalidate != "" {
+			if err := r.Invalidate(ctx, in, invalidate); err != nil {
+				return fediprobe.Server{}, err
+			}
+		}
+		if features {
+			return r.Features(ctx, in)
+		}
+		return r.Resolve(ctx, in)
+	}
+	host, err := fediprobe.NormalizeHost(in)
+	if err != nil {
+		return fediprobe.Server{}, err
+	}
+	s, err := p.Probe(ctx, host, fediprobe.Options{NodeInfo: true})
+	if err == nil && features {
+		s, err = p.Features(ctx, s)
+	}
+	return s, err
 }
 
 func fail(err error) {

@@ -5,8 +5,9 @@ declare(strict_types=1);
 namespace Fediprobe;
 
 /**
- * Keeps Records in one JSON file (the same format as the Go module's
- * FileStore), read and rewritten on every call under an exclusive lock.
+ * Keeps Records in one JSON file (StoreFile, the same file the Go module's
+ * FileStore reads and writes), read and rewritten on every call under an
+ * exclusive lock.
  * A small cache for a CLI or a single site, not a database.
  */
 final class FileStore implements Store
@@ -23,15 +24,10 @@ final class FileStore implements Store
     public function put(Record $rec): void
     {
         $this->locked(function (array $m) use ($rec) {
-            $m[$rec->caps->host] = $rec;
-            ksort($m, SORT_STRING);
-            $out = [];
-            foreach ($m as $h => $r) {
-                $out[$h] = $r->toArray();
-            }
-            $json = json_encode($out, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+            $m[$rec->server->host] = $rec;
+            $json = StoreFile::write($m);
             $tmp = tempnam(dirname($this->path), '.fediprobe-');
-            if ($tmp === false || file_put_contents($tmp, $json . "\n") === false || !rename($tmp, $this->path)) {
+            if ($tmp === false || file_put_contents($tmp, $json) === false || !rename($tmp, $this->path)) {
                 if ($tmp !== false) {
                     @unlink($tmp);
                 }
@@ -78,13 +74,6 @@ final class FileStore implements Store
         if ($b === false) {
             throw new \RuntimeException('fediprobe: cannot read ' . $this->path);
         }
-        if (trim($b) === '') {
-            return [];
-        }
-        $m = [];
-        foreach ((array) json_decode($b, true, 512, JSON_THROW_ON_ERROR) as $h => $a) {
-            $m[(string) $h] = Record::fromArray((array) $a);
-        }
-        return $m;
+        return StoreFile::read($b);
     }
 }

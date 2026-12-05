@@ -37,8 +37,18 @@
     "oauth_metadata": false,
     "pkce_s256": false,
     "undetermined": false,
+    "reason": "",
+    "mastodon_stage": "",
+    "redirect_to": "",
     "software": "elythia",
     "version": "0.1.0",
+    "info": {
+      "software": {
+        "name": "elythia",
+        "version": "0.1.0"
+      },
+      "nodeinfo_checked_at": "2026-12-06T00:00:00Z"
+    },
     "probes": {
       "misskey_htl": "yes",
       "miauth": "yes",

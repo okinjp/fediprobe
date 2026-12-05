@@ -2,10 +2,12 @@ package fediprobe
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -40,41 +42,86 @@ func TestResolverReuses(t *testing.T) {
 	rc := &recorder{h: misskeyLike(true, true)}
 	st := &FileStore{Path: filepath.Join(t.TempDir(), "cache.json")}
 	r, host, now := testResolver(t, rc, st)
+	t0 := *now
 
-	res, err := r.Resolve(ctx, "@someone@"+host, false)
-	if err != nil || res.Cached || res.Auth != AuthMiAuth || res.Software == "" {
+	res, err := r.Resolve(ctx, "@someone@"+host)
+	if err != nil || res.Cached || res.Preferred() != AuthMiAuth || res.Info == nil || res.Info.Software == nil {
 		t.Fatalf("first: %+v %v", res, err)
 	}
 	if n := rc.count(); n != 4 { // timeline, miauth, nodeinfo x2
 		t.Fatalf("first: %d requests", n)
 	}
-	soft := res.Software
 
-	*now = now.Add(6 * 24 * time.Hour)
-	res, err = r.Resolve(ctx, host, false)
-	if err != nil || !res.Cached || res.Software != soft || rc.count() != 0 {
+	*now = now.Add(23 * time.Hour)
+	res, err = r.Resolve(ctx, host)
+	if err != nil || !res.Cached || res.Info.Software.Name != "elythia" || rc.count() != 0 {
 		t.Fatalf("fresh: %+v %v", res, err)
 	}
 
-	*now = now.Add(2 * 24 * time.Hour) // a week passed: probe, no NodeInfo
-	res, err = r.Resolve(ctx, host, false)
-	if err != nil || res.Cached || res.Software != soft {
+	*now = now.Add(time.Hour) // NodeInfo is due (a day), the decision is not
+	res, err = r.Resolve(ctx, host)
+	if err != nil || res.Cached || !res.CheckedAt.Equal(t0) {
+		t.Fatalf("nodeinfo due: %+v %v", res, err)
+	}
+	if n := rc.count(); n != 1 { // the document only: the well-known index is kept a week
+		t.Fatalf("nodeinfo due: %d requests", n)
+	}
+
+	*now = t0.Add(8 * 24 * time.Hour) // a week passed: probe, and NodeInfo
+	res, err = r.Resolve(ctx, host)
+	if err != nil || res.Cached || res.Info.Software.Name != "elythia" {
 		t.Fatalf("due: %+v %v", res, err)
 	}
-	if n := rc.count(); n != 2 {
+	if n := rc.count(); n != 4 { // timeline, miauth, nodeinfo x2
 		t.Fatalf("due: %d requests", n)
 	}
 	rec, _ := st.Get(ctx, host)
-	if rec == nil || !rec.FirstSeen.Equal(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)) || rec.Caps.Software != soft {
+	if rec == nil || !rec.FirstSeen.Equal(t0) {
 		t.Fatalf("record: %+v", rec)
 	}
 
-	res, _ = r.Resolve(ctx, host, true) // the caller saw the record fail
+	if err := r.Invalidate(ctx, host, "token endpoint 404"); err != nil {
+		t.Fatal(err)
+	}
+	res, _ = r.Resolve(ctx, host) // the app saw the record fail
 	if res.Cached || rc.count() != 2 {
-		t.Fatalf("stale: %+v", res)
+		t.Fatalf("invalidated: %+v", res)
+	}
+	if rec, _ := st.Get(ctx, host); rec.Invalidated != "" {
+		t.Fatalf("invalidation kept after the probe: %+v", rec)
 	}
 	if l, _ := st.List(ctx); len(l) != 1 {
 		t.Fatalf("list: %+v", l)
+	}
+	b, _ := os.ReadFile(st.Path)
+	if !strings.HasPrefix(string(b), "{\n  \"schema\": 1,") {
+		t.Fatalf("store file: %s", b)
+	}
+}
+
+func TestResolverFeatures(t *testing.T) {
+	ctx := context.Background()
+	rc := &recorder{h: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/emojis":
+			writeJSON(w, 200, `{"emojis":[]}`)
+		case "/api/meta":
+			writeJSON(w, 200, `{"policies":{"canSearchNotes":false}}`)
+		default:
+			misskeyLike(true, false)(w, r)
+		}
+	})}
+	r, host, _ := testResolver(t, rc, &MemoryStore{})
+	s, err := r.Features(ctx, host)
+	if err != nil || s.Features == nil || s.Features.CustomEmoji != Yes || s.Features.Search != No || s.Features.CustomEmojiEndpoint != "POST /api/emojis" {
+		t.Fatalf("%+v %+v %v", s, s.Features, err)
+	}
+	if n := rc.count(); n != 6 {
+		t.Fatalf("%d requests", n)
+	}
+	s, err = r.Features(ctx, host)
+	if err != nil || !s.Cached || s.Features == nil || rc.count() != 0 {
+		t.Fatalf("again: %+v %v", s, err)
 	}
 }
 
@@ -86,19 +133,19 @@ func TestResolverOneProbePerHost(t *testing.T) {
 	})}
 	r, host, _ := testResolver(t, rc, &MemoryStore{})
 	var wg sync.WaitGroup
-	results := make([]Result, 8)
+	results := make([]Server, 8)
 	for i := range results {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			results[i], _ = r.Resolve(context.Background(), host, false)
+			results[i], _ = r.Resolve(context.Background(), host)
 		}()
 	}
 	time.Sleep(50 * time.Millisecond)
 	close(gate)
 	wg.Wait()
 	for _, res := range results {
-		if res.Auth != AuthMastodonOAuth {
+		if res.Preferred() != AuthMastodonOAuth {
 			t.Fatalf("%+v", res)
 		}
 	}
@@ -112,14 +159,40 @@ func TestResolverOneProbePerHost(t *testing.T) {
 func TestResolverNonPublicNotRecorded(t *testing.T) {
 	st := &MemoryStore{}
 	r := NewResolver(New(2*time.Second, "test"), st)
-	res, err := r.Resolve(context.Background(), "http://127.0.0.1/", false)
-	if err != nil || !res.NonPublic {
-		t.Fatalf("%+v %v", res, err)
+	_, err := r.Resolve(context.Background(), "http://127.0.0.1/")
+	if !errors.Is(err, ErrNonPublic) {
+		t.Fatalf("%v", err)
 	}
 	if l, _ := st.List(context.Background()); len(l) != 0 {
 		t.Fatalf("recorded: %+v", l)
 	}
-	if _, err := r.Resolve(context.Background(), "a.example/path", false); err == nil {
+	if _, err := r.Resolve(context.Background(), "a.example/path"); err == nil {
 		t.Fatal("path accepted")
+	}
+}
+
+func TestStoreSpec(t *testing.T) {
+	// spec/store.json: a schema 1 file both implementations read and write back unchanged
+	b, err := os.ReadFile("spec/store.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := ReadStoreFile(b)
+	if err != nil || len(m) == 0 {
+		t.Fatalf("%v %v", m, err)
+	}
+	out, err := WriteStoreFile(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out) != string(b) {
+		t.Errorf("not written back unchanged:\n%s", out)
+	}
+	old, err := ReadStoreFile([]byte(`{"mi.okin-jp.net":{"caps":{"host":"mi.okin-jp.net","probes":{}},"probed_at":"2026-12-06T04:50:00.123456789+09:00","first_seen":"0001-01-01T00:00:00Z"}}`))
+	if err != nil || len(old) != 0 {
+		t.Errorf("old format: %v %v", old, err)
+	}
+	if _, err := ReadStoreFile([]byte(`{"schema":2,"hosts":{}}`)); err == nil {
+		t.Error("schema 2 read")
 	}
 }

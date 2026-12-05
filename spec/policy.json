@@ -1,23 +1,59 @@
 {
-  "description": "Policy.Due の既定値(発見 7 日、未対応 1 日、判定保留 1 時間、NodeInfo 30 日)。record: found=auth あり、notfound=auth なし、undetermined、nonpublic。",
+  "description": "Policy の既定値(SPEC 7 節): 判定は発見 7 日・未対応 1 日・判定保留 1 時間。invalidated_seconds_ago は Invalidate の時刻(判定より後なら発見の記録だけ即再 probe)。nodeinfo は NodeInfo の記録: href=true なら文書、false なら well-known の expires_at を now + expires_in_seconds とする。null は未確認。ttl は Cache-Control から決まる保持期間(document: 1 日、長い max-age は上限 7 日まで従う。well_known: max-age に従い既定・上限 7 日。no-store / no-cache は max-age=0)。",
+  "ttl": [
+    {
+      "kind": "document",
+      "cache_control": null,
+      "seconds": 86400
+    },
+    {
+      "kind": "document",
+      "cache_control": "max-age=3600",
+      "seconds": 86400
+    },
+    {
+      "kind": "document",
+      "cache_control": "public, max-age=172800",
+      "seconds": 172800
+    },
+    {
+      "kind": "document",
+      "cache_control": "max-age=31536000",
+      "seconds": 604800
+    },
+    {
+      "kind": "document",
+      "cache_control": "no-store",
+      "seconds": 86400
+    },
+    {
+      "kind": "well_known",
+      "cache_control": null,
+      "seconds": 604800
+    },
+    {
+      "kind": "well_known",
+      "cache_control": "max-age=1800",
+      "seconds": 1800
+    },
+    {
+      "kind": "well_known",
+      "cache_control": "public, max-age=31536000, immutable",
+      "seconds": 604800
+    },
+    {
+      "kind": "well_known",
+      "cache_control": "no-cache",
+      "seconds": 0
+    }
+  ],
   "cases": [
     {
       "name": "never probed",
       "record": null,
       "probed_seconds_ago": null,
-      "nodeinfo_seconds_ago": null,
-      "stale": false,
-      "expect": {
-        "probe": true,
-        "nodeinfo": true
-      }
-    },
-    {
-      "name": "non-public is never reused",
-      "record": "nonpublic",
-      "probed_seconds_ago": 0,
-      "nodeinfo_seconds_ago": null,
-      "stale": false,
+      "invalidated_seconds_ago": null,
+      "nodeinfo": null,
       "expect": {
         "probe": true,
         "nodeinfo": true
@@ -27,8 +63,11 @@
       "name": "found, 6 days",
       "record": "found",
       "probed_seconds_ago": 518400,
-      "nodeinfo_seconds_ago": 86400,
-      "stale": false,
+      "invalidated_seconds_ago": null,
+      "nodeinfo": {
+        "href": true,
+        "expires_in_seconds": 3600
+      },
       "expect": {
         "probe": false,
         "nodeinfo": false
@@ -38,43 +77,108 @@
       "name": "found, 7 days",
       "record": "found",
       "probed_seconds_ago": 604800,
-      "nodeinfo_seconds_ago": 86400,
-      "stale": false,
+      "invalidated_seconds_ago": null,
+      "nodeinfo": {
+        "href": true,
+        "expires_in_seconds": 3600
+      },
       "expect": {
         "probe": true,
         "nodeinfo": false
       }
     },
     {
-      "name": "found, stale",
+      "name": "found, invalidated after the probe",
       "record": "found",
       "probed_seconds_ago": 60,
-      "nodeinfo_seconds_ago": 86400,
-      "stale": true,
+      "invalidated_seconds_ago": 0,
+      "nodeinfo": {
+        "href": true,
+        "expires_in_seconds": 3600
+      },
       "expect": {
         "probe": true,
         "nodeinfo": false
       }
     },
     {
-      "name": "found, NodeInfo 30 days old",
+      "name": "found, invalidated before the last probe",
       "record": "found",
-      "probed_seconds_ago": 691200,
-      "nodeinfo_seconds_ago": 2592000,
-      "stale": false,
+      "probed_seconds_ago": 86400,
+      "invalidated_seconds_ago": 172800,
+      "nodeinfo": {
+        "href": true,
+        "expires_in_seconds": 3600
+      },
       "expect": {
-        "probe": true,
+        "probe": false,
+        "nodeinfo": false
+      }
+    },
+    {
+      "name": "found, NodeInfo document expired",
+      "record": "found",
+      "probed_seconds_ago": 86400,
+      "invalidated_seconds_ago": null,
+      "nodeinfo": {
+        "href": true,
+        "expires_in_seconds": 0
+      },
+      "expect": {
+        "probe": false,
         "nodeinfo": true
       }
     },
     {
-      "name": "found, NodeInfo never read",
+      "name": "found, NodeInfo document 1 second left",
       "record": "found",
-      "probed_seconds_ago": 691200,
-      "nodeinfo_seconds_ago": null,
-      "stale": false,
+      "probed_seconds_ago": 86400,
+      "invalidated_seconds_ago": null,
+      "nodeinfo": {
+        "href": true,
+        "expires_in_seconds": 1
+      },
       "expect": {
-        "probe": true,
+        "probe": false,
+        "nodeinfo": false
+      }
+    },
+    {
+      "name": "found, no NodeInfo document, well-known fresh",
+      "record": "found",
+      "probed_seconds_ago": 86400,
+      "invalidated_seconds_ago": null,
+      "nodeinfo": {
+        "href": false,
+        "expires_in_seconds": 86400
+      },
+      "expect": {
+        "probe": false,
+        "nodeinfo": false
+      }
+    },
+    {
+      "name": "found, no NodeInfo document, well-known expired",
+      "record": "found",
+      "probed_seconds_ago": 86400,
+      "invalidated_seconds_ago": null,
+      "nodeinfo": {
+        "href": false,
+        "expires_in_seconds": -1
+      },
+      "expect": {
+        "probe": false,
+        "nodeinfo": true
+      }
+    },
+    {
+      "name": "found, NodeInfo never checked",
+      "record": "found",
+      "probed_seconds_ago": 86400,
+      "invalidated_seconds_ago": null,
+      "nodeinfo": null,
+      "expect": {
+        "probe": false,
         "nodeinfo": true
       }
     },
@@ -82,8 +186,11 @@
       "name": "not found, 23 hours",
       "record": "notfound",
       "probed_seconds_ago": 82800,
-      "nodeinfo_seconds_ago": 86400,
-      "stale": false,
+      "invalidated_seconds_ago": null,
+      "nodeinfo": {
+        "href": true,
+        "expires_in_seconds": 3600
+      },
       "expect": {
         "probe": false,
         "nodeinfo": false
@@ -93,19 +200,25 @@
       "name": "not found, 1 day",
       "record": "notfound",
       "probed_seconds_ago": 86400,
-      "nodeinfo_seconds_ago": 86400,
-      "stale": false,
+      "invalidated_seconds_ago": null,
+      "nodeinfo": {
+        "href": true,
+        "expires_in_seconds": 3600
+      },
       "expect": {
         "probe": true,
         "nodeinfo": false
       }
     },
     {
-      "name": "not found, stale does not hurry",
+      "name": "not found, invalidated does not hurry",
       "record": "notfound",
       "probed_seconds_ago": 60,
-      "nodeinfo_seconds_ago": 86400,
-      "stale": true,
+      "invalidated_seconds_ago": 0,
+      "nodeinfo": {
+        "href": true,
+        "expires_in_seconds": 3600
+      },
       "expect": {
         "probe": false,
         "nodeinfo": false
@@ -115,19 +228,25 @@
       "name": "undetermined, 59 minutes",
       "record": "undetermined",
       "probed_seconds_ago": 3540,
-      "nodeinfo_seconds_ago": 86400,
-      "stale": false,
+      "invalidated_seconds_ago": null,
+      "nodeinfo": {
+        "href": true,
+        "expires_in_seconds": 3600
+      },
       "expect": {
         "probe": false,
         "nodeinfo": false
       }
     },
     {
-      "name": "undetermined, stale still waits",
+      "name": "undetermined, invalidated still waits",
       "record": "undetermined",
       "probed_seconds_ago": 3540,
-      "nodeinfo_seconds_ago": 86400,
-      "stale": true,
+      "invalidated_seconds_ago": 0,
+      "nodeinfo": {
+        "href": true,
+        "expires_in_seconds": 3600
+      },
       "expect": {
         "probe": false,
         "nodeinfo": false
@@ -137,8 +256,11 @@
       "name": "undetermined, 1 hour",
       "record": "undetermined",
       "probed_seconds_ago": 3600,
-      "nodeinfo_seconds_ago": 86400,
-      "stale": false,
+      "invalidated_seconds_ago": null,
+      "nodeinfo": {
+        "href": true,
+        "expires_in_seconds": 3600
+      },
       "expect": {
         "probe": true,
         "nodeinfo": false

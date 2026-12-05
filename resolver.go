@@ -6,15 +6,15 @@ import (
 	"time"
 )
 
-// Record is what is kept about one host: the latest probe, and the software
-// name / version last read from NodeInfo (Caps.Software / Caps.Version are
-// carried over when a probe did not read NodeInfo). The name is kept for
-// statistics only.
+// Record is what a Store keeps about one host: the Server (Cached unset)
+// and what is needed to ask it again considerately.
 type Record struct {
-	Caps       Caps      `json:"caps"`
-	ProbedAt   time.Time `json:"probed_at"`
-	NodeInfoAt time.Time `json:"nodeinfo_at,omitzero"`
-	FirstSeen  time.Time `json:"first_seen"`
+	Server
+	FirstSeen time.Time `json:"first_seen,omitzero"`
+	// Invalidated is the app's report that the record was wrong (Invalidate).
+	Invalidated   string        `json:"invalidated,omitempty"`
+	InvalidatedAt time.Time     `json:"invalidated_at,omitzero"`
+	NodeInfo      NodeInfoCache `json:"nodeinfo_cache,omitzero"`
 }
 
 // Store keeps Records by host. Get returns nil, nil for a host never seen.
@@ -30,16 +30,9 @@ type Lister interface {
 	List(ctx context.Context) ([]Record, error)
 }
 
-// Result is what Resolve returns.
-type Result struct {
-	Caps
-	// Cached: the record was fresh and the server was not contacted.
-	Cached bool `json:"cached,omitempty"`
-}
-
 // Resolver answers "which API and sign-in method does this host offer" from
-// its Store, and probes only when Policy says the record is due. Concurrent
-// Resolve calls for one host share one probe.
+// its Store, and asks the host only when Policy says the record is due.
+// Concurrent calls for one host share one probe.
 type Resolver struct {
 	Prober *Prober
 	Store  Store
@@ -52,7 +45,7 @@ type Resolver struct {
 
 type flight struct {
 	done chan struct{}
-	res  Result
+	res  Server
 	err  error
 }
 
@@ -61,69 +54,133 @@ func NewResolver(p *Prober, s Store) *Resolver {
 	return &Resolver{Prober: p, Store: s, Policy: DefaultPolicy}
 }
 
-// Resolve normalizes input (a host, @user@host or a URL) and returns the
-// host's capabilities. stale is the caller's evidence that the record is
-// wrong (see Policy.Due). A non-public host is answered (NonPublic) but not
-// recorded.
-func (r *Resolver) Resolve(ctx context.Context, input string, stale bool) (Result, error) {
+func (r *Resolver) now() time.Time {
+	t := time.Now()
+	if r.Now != nil {
+		t = r.Now()
+	}
+	return t.UTC().Truncate(time.Second)
+}
+
+// Resolve normalizes input (a host, @user@host or a URL) and returns what
+// is known about the host. Errors: an invalid input, ErrNonPublic (not
+// recorded), or the Store's.
+//
+// A due record is probed again. When only NodeInfo is due, NodeInfo is
+// checked (conditionally); a changed software name or version probes again.
+func (r *Resolver) Resolve(ctx context.Context, input string) (Server, error) {
 	host, err := NormalizeHost(input)
 	if err != nil {
-		return Result{}, err
+		return Server{}, err
 	}
+	return r.once(ctx, "resolve "+host, func() (Server, error) { return r.resolve(ctx, host) })
+}
+
+// Features returns the host's Features (spec section 13), asking the host
+// once per probe of it: they are kept with the record until it is probed
+// again.
+func (r *Resolver) Features(ctx context.Context, input string) (Server, error) {
+	host, err := NormalizeHost(input)
+	if err != nil {
+		return Server{}, err
+	}
+	return r.once(ctx, "features "+host, func() (Server, error) {
+		s, err := r.resolve(ctx, host)
+		if err != nil || s.Features != nil {
+			return s, err
+		}
+		p := *r.Prober
+		p.Now = r.now
+		s, err = p.Features(ctx, s)
+		if err != nil {
+			return s, err
+		}
+		rec, err := r.Store.Get(ctx, host)
+		if err != nil || rec == nil {
+			return s, err
+		}
+		rec.Features, rec.Info, rec.MastodonStage, rec.MastodonAPIVersion = s.Features, s.Info, s.MastodonStage, s.MastodonAPIVersion
+		s.Cached = false
+		return s, r.Store.Put(ctx, *rec)
+	})
+}
+
+// Invalidate reports that the record of host was wrong: a sign-in on the
+// recorded method failed, an endpoint answered 404. The next Resolve probes
+// again. An undetermined record is left as it is (a blocked host is not
+// asked sooner); an unsupported one keeps its interval.
+func (r *Resolver) Invalidate(ctx context.Context, input, reason string) error {
+	host, err := NormalizeHost(input)
+	if err != nil {
+		return err
+	}
+	rec, err := r.Store.Get(ctx, host)
+	if err != nil || rec == nil || rec.Status == StatusUndetermined {
+		return err
+	}
+	rec.Invalidated, rec.InvalidatedAt = clip(reason, stringLimit), r.now()
+	if rec.Invalidated == "" {
+		rec.Invalidated = "invalidated"
+	}
+	return r.Store.Put(ctx, *rec)
+}
+
+func (r *Resolver) once(ctx context.Context, key string, f func() (Server, error)) (Server, error) {
 	r.mu.Lock()
-	if f, ok := r.inflight[host]; ok {
+	if fl, ok := r.inflight[key]; ok {
 		r.mu.Unlock()
 		select {
-		case <-f.done:
-			return f.res, f.err
+		case <-fl.done:
+			return fl.res, fl.err
 		case <-ctx.Done():
-			return Result{}, ctx.Err()
+			return Server{}, ctx.Err()
 		}
 	}
 	if r.inflight == nil {
 		r.inflight = map[string]*flight{}
 	}
-	f := &flight{done: make(chan struct{})}
-	r.inflight[host] = f
+	fl := &flight{done: make(chan struct{})}
+	r.inflight[key] = fl
 	r.mu.Unlock()
 
-	f.res, f.err = r.resolve(ctx, host, stale)
+	fl.res, fl.err = f()
 	r.mu.Lock()
-	delete(r.inflight, host)
+	delete(r.inflight, key)
 	r.mu.Unlock()
-	close(f.done)
-	return f.res, f.err
+	close(fl.done)
+	return fl.res, fl.err
 }
 
-func (r *Resolver) resolve(ctx context.Context, host string, stale bool) (Result, error) {
-	now := time.Now
-	if r.Now != nil {
-		now = r.Now
-	}
+func (r *Resolver) resolve(ctx context.Context, host string) (Server, error) {
 	rec, err := r.Store.Get(ctx, host)
 	if err != nil {
-		return Result{}, err
+		return Server{}, err
 	}
-	t := now()
-	probe, withNI := r.Policy.Due(rec, t, stale)
+	now := r.now()
+	probe, withNI := r.Policy.Due(rec, now)
+	if !probe && !withNI {
+		s := rec.Server
+		s.Cached = true
+		return s, nil
+	}
+	p := *r.Prober
+	p.Now = func() time.Time { return now }
 	if !probe {
-		return Result{Caps: rec.Caps, Cached: true}, nil
+		next := rec.clone()
+		run := p.newRun(ctx, host)
+		changed := run.nodeInfo(&next, rec, r.Policy)
+		if run.refused {
+			return Server{}, ErrNonPublic
+		}
+		if !changed {
+			next.Cached = false
+			return next.Server, r.Store.Put(ctx, next)
+		}
+		rec, withNI = &next, false // the software changed: probe again
 	}
-	c := r.Prober.Probe(ctx, host, Options{NodeInfo: withNI})
-	if c.NonPublic {
-		return Result{Caps: c}, nil
+	next, err := p.probe(ctx, host, rec, withNI, r.Policy)
+	if err != nil {
+		return Server{}, err
 	}
-	next := Record{Caps: c, ProbedAt: t, FirstSeen: t}
-	if rec != nil {
-		next.FirstSeen, next.NodeInfoAt = rec.FirstSeen, rec.NodeInfoAt
-	}
-	if v := c.Probes[ProbeNodeInfo]; v != "" && v != Unknown {
-		next.NodeInfoAt = t // read (Software may be "" if NodeInfo had none)
-	} else if rec != nil {
-		next.Caps.Software, next.Caps.Version = rec.Caps.Software, rec.Caps.Version
-	}
-	if err := r.Store.Put(ctx, next); err != nil {
-		return Result{Caps: next.Caps}, err
-	}
-	return Result{Caps: next.Caps}, nil
+	return next.Server, r.Store.Put(ctx, next)
 }

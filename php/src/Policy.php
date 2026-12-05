@@ -4,45 +4,74 @@ declare(strict_types=1);
 
 namespace Fediprobe;
 
-/** When a host recorded before is probed again (SPEC.md section 7). Durations in seconds. */
+/** When a host recorded before is asked again (SPEC.md section 7). Durations in seconds. */
 final class Policy
 {
     public function __construct(
         public readonly int $found = 7 * 86400,
         public readonly int $notFound = 86400,
         public readonly int $undetermined = 3600,
-        public readonly int $nodeInfo = 30 * 86400,
+        /** the least time a NodeInfo document is kept */
+        public readonly int $nodeInfo = 86400,
+        /** the most a NodeInfo document is kept; default and limit for the well-known index */
+        public readonly int $nodeInfoMax = 7 * 86400,
     ) {
     }
 
     /**
-     * Whether the host of $rec (null: never probed) is probed now, and whether
-     * that probe also reads NodeInfo. $stale is the caller's evidence that the
-     * record is wrong (a sign-in on the recorded method failed).
+     * Whether the host of $rec (null: never probed) is probed now, and
+     * whether NodeInfo is checked now (also without a probe). A record
+     * invalidated after it was probed is due at once when it found a
+     * sign-in; an invalidated undetermined or unsupported record still waits.
      *
      * @return array{bool,bool}
      */
-    public function due(?Record $rec, \DateTimeImmutable $now, bool $stale): array
+    public function due(?Record $rec, \DateTimeImmutable $now): array
     {
-        if ($rec === null || $rec->probedAt === null || $rec->caps->nonPublic) {
+        if ($rec === null || $rec->server->checkedAt === null) {
             return [true, true];
         }
-        $c = $rec->caps;
-        if ($c->undetermined) {
+        $s = $rec->server;
+        if ($s->undetermined()) {
             $ttl = $this->undetermined;
-        } elseif ($c->auth === '') {
+        } elseif ($s->signIn === []) {
             $ttl = $this->notFound;
         } else {
-            $ttl = $stale ? 0 : $this->found;
+            $ttl = $this->found;
+            if ($rec->invalidatedAt !== null && $rec->invalidatedAt->getTimestamp() >= $s->checkedAt->getTimestamp()) {
+                $ttl = 0;
+            }
         }
-        if (self::seconds($rec->probedAt, $now) < $ttl) {
-            return [false, false];
-        }
-        return [true, $rec->nodeInfoAt === null || self::seconds($rec->nodeInfoAt, $now) >= $this->nodeInfo];
+        return [$now->getTimestamp() - $s->checkedAt->getTimestamp() >= $ttl, $rec->nodeInfo->due($now)];
     }
 
-    private static function seconds(\DateTimeImmutable $from, \DateTimeImmutable $to): float
+    /** How long a NodeInfo document is kept, given its Cache-Control. */
+    public function documentTTL(string $cacheControl): int
     {
-        return (float) $to->format('U.u') - (float) $from->format('U.u');
+        $ma = self::maxAge($cacheControl);
+        return min(max($this->nodeInfo, $ma ?? 0), $this->nodeInfoMax);
+    }
+
+    /** How long /.well-known/nodeinfo is kept: its max-age, at most (and by default) nodeInfoMax. */
+    public function wellKnownTTL(string $cacheControl): int
+    {
+        $ma = self::maxAge($cacheControl);
+        return $ma === null ? $this->nodeInfoMax : min($ma, $this->nodeInfoMax);
+    }
+
+    /** Cache-Control max-age in seconds; no-store / no-cache are 0; null when absent. */
+    public static function maxAge(string $cc): ?int
+    {
+        $d = null;
+        foreach (explode(',', $cc) as $part) {
+            $p = strtolower(trim($part));
+            if ($p === 'no-store' || $p === 'no-cache') {
+                return 0;
+            }
+            if (str_starts_with($p, 'max-age=') && preg_match('/^\d+$/', $n = trim(substr($p, 8), '"'))) {
+                $d = (int) min((float) $n, 2147483648.0);
+            }
+        }
+        return $d;
     }
 }

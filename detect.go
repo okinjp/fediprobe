@@ -2,12 +2,13 @@
 // server offers by probing the endpoints themselves, not by its software
 // name: minor forks and compatible implementations report names no list
 // keeps up with. NodeInfo is still read, but only to be recorded
-// (Caps.Software / Caps.Version); nothing here decides on it.
+// (Server.Info); nothing here decides on it.
 //
 // Every probe is a request that creates nothing: an unknown MiAuth session
-// check, a one-note timeline read without a token, and well-known documents.
-// Requests go one at a time and stop as soon as the answer is known; use a
-// Resolver to keep the results and probe each host again only when due.
+// check, a one-note timeline read without a token, well-known documents and
+// the home page. Requests go one at a time and stop as soon as the answer is
+// known; use a Resolver to keep the results and probe each host again only
+// when due. spec/SPEC.md is the language-neutral definition.
 package fediprobe
 
 import (
@@ -30,84 +31,174 @@ import (
 
 // Probe outcomes.
 const (
-	Yes     = "yes"     // the endpoint answered as the feature does
-	No      = "no"      // 404, HTML, or a body of another shape
-	Unknown = "unknown" // network error, 5xx, 429, or a non-JSON 401/403 (WAF, challenge page)
-	Refused = "refused" // the host resolves to a non-public address: not asked at all
+	Yes       = "yes"        // the endpoint answered as the feature does
+	No        = "no"         // 404, HTML, or a body of another shape
+	Unknown   = "unknown"    // network error, 5xx, 429, or a non-JSON 401/403 (WAF, challenge page)
+	OtherHost = "other_host" // the document points to another host, which is not asked
 )
 
-// API and sign-in choices.
+// API families.
 const (
 	APIMisskey  = "misskey"
 	APIMastodon = "mastodon"
+)
 
+// Sign-in methods (Server.SignIn).
+const (
 	AuthMiAuth        = "miauth"
 	AuthMisskeyOAuth2 = "misskey-oauth2"
 	AuthMastodonOAuth = "mastodon-oauth"
+	AuthIndieAuth     = "indieauth"
 )
 
-// Caps is what one host offers. Probes holds every probe's outcome by name.
-type Caps struct {
-	Host   string            `json:"host"`
-	Probes map[string]string `json:"probes"`
-	// OAuth server metadata (RFC 8414), when the host serves it
-	OAuthMetadata bool `json:"oauth_metadata"`
-	PKCE          bool `json:"pkce_s256"`
-	// recorded only, never decided on
-	Software string `json:"software,omitempty"`
-	Version  string `json:"version,omitempty"`
-	API      string `json:"api,omitempty"`
-	Auth     string `json:"auth,omitempty"`
-	// Undetermined: some probe that mattered could not be read, so a
-	// missing API / Auth may be a block rather than an absence.
-	Undetermined bool `json:"undetermined,omitempty"`
-	// NonPublic: the host resolves to a loopback / private / link-local
-	// address and was not contacted.
-	NonPublic bool `json:"non_public,omitempty"`
-}
-
-// Probe names.
+// Status and Reason.
 const (
-	ProbeMiAuth      = "miauth"
+	StatusOK           = "ok"
+	StatusUndetermined = "undetermined"
+
+	ReasonBlocked     = "blocked"      // a non-JSON 401/403: WAF or challenge page
+	ReasonRateLimited = "rate_limited" // 429
+	ReasonServerError = "server_error" // 5xx
+	ReasonNetwork     = "network"      // connection error or timeout
+)
+
+// Mastodon stages (Server.MastodonStage), each a lower bound that includes
+// the ones before it.
+const (
+	StageV1          = "v1"           // the home timeline answers; convention paths, scope read, no PKCE
+	StageV2          = "v2"           // /api/v2/instance answers
+	StageMetadata    = "metadata"     // RFC 8414 metadata
+	StageAPIVersions = "api_versions" // metadata, and api_versions.mastodon in /api/v2/instance
+)
+
+// OAuth endpoint sources (OAuthServer.Source).
+const (
+	SourceMetadata   = "metadata"   // RFC 8414 / IndieAuth metadata
+	SourceConvention = "convention" // the Mastodon paths, for a host without metadata
+	SourceLink       = "link"       // IndieAuth rel=authorization_endpoint / token_endpoint
+)
+
+// Probe names (Server.Probes).
+const (
 	ProbeMisskeyHTL  = "misskey_htl"
+	ProbeMiAuth      = "miauth"
 	ProbeMastodonHTL = "mastodon_htl"
 	ProbeOAuthMeta   = "oauth_metadata"
+	ProbeV2Instance  = "v2_instance"
+	ProbeIndieAuth   = "indieauth"
 	ProbeNodeInfo    = "nodeinfo"
 )
 
-// Prober runs the probes. The zero value is not usable; use New.
+// Limits.
+const (
+	bodyLimit     = 256 << 10
+	homeLimit     = 64 << 10
+	metadataLimit = 16 << 10
+	stringLimit   = 200
+	arrayLimit    = 32
+)
+
+// Server is what is known about one host. Its JSON is the Store's record
+// shape (spec/SPEC.md section 8) shared with the PHP implementation.
+type Server struct {
+	Host   string `json:"host"`
+	Status string `json:"status"`           // StatusOK | StatusUndetermined
+	Reason string `json:"reason,omitempty"` // with StatusUndetermined
+	API    string `json:"api,omitempty"`    // APIMisskey | APIMastodon | ""
+	// MastodonStage is set with APIMastodon.
+	MastodonStage string `json:"mastodon_stage,omitempty"`
+	// MastodonAPIVersion is api_versions.mastodon of /api/v2/instance, as is.
+	MastodonAPIVersion int `json:"mastodon_api_version,omitempty"`
+	// SignIn lists the sign-in methods found, preferred first. Empty: not
+	// supported (StatusOK) or not known (StatusUndetermined).
+	SignIn []string     `json:"sign_in,omitempty"`
+	OAuth  *OAuthServer `json:"oauth,omitempty"`
+	// RedirectTo is a host a probe was redirected to (not followed). The
+	// app may ask the user and Resolve that host instead.
+	RedirectTo string    `json:"redirect_to,omitempty"`
+	Info       *Info     `json:"info,omitempty"`
+	Features   *Features `json:"features,omitempty"`
+	// Probes is every probe's outcome by name (evidence; keys may grow).
+	Probes    map[string]string `json:"probes"`
+	CheckedAt time.Time         `json:"checked_at,omitzero"`
+	// Cached: the stored record was returned without asking the server.
+	Cached bool `json:"cached,omitempty"`
+}
+
+// Preferred is the first sign-in method, or "".
+func (s Server) Preferred() string {
+	if len(s.SignIn) == 0 {
+		return ""
+	}
+	return s.SignIn[0]
+}
+
+// OAuthServer is where an OAuth-style sign-in goes. Endpoints are https on
+// the host itself only.
+type OAuthServer struct {
+	Source                string   `json:"source"` // SourceMetadata | SourceConvention | SourceLink
+	AuthorizationEndpoint string   `json:"authorization_endpoint"`
+	TokenEndpoint         string   `json:"token_endpoint"`
+	RegistrationEndpoint  string   `json:"registration_endpoint,omitempty"` // Mastodon app registration
+	Scopes                []string `json:"scopes,omitempty"`                // scopes_supported
+	PKCES256              bool     `json:"pkce_s256"`
+}
+
+// Options select the optional parts of a probe.
+type Options struct {
+	// NodeInfo also reads NodeInfo (two more requests) into Server.Info.
+	NodeInfo bool
+	// AllowPrivate lets this probe connect to non-public addresses (a server
+	// on the LAN, tests). Prober.AllowPrivate does the same for every probe.
+	AllowPrivate bool
+}
+
+// Prober runs the probes. Use New; the zero value is not usable.
 type Prober struct {
 	Client    *http.Client
 	UserAgent string
 	// Scheme is "https" except in tests.
 	Scheme string
+	// AllowPrivate connects to non-public addresses too (spec section 2 is
+	// the default: refused). Set it before use.
+	AllowPrivate bool
+	// Now is the clock (nil: time.Now).
+	Now func() time.Time
 }
 
+// ErrNonPublic is returned when the host resolves to non-public addresses
+// only and private addresses are not allowed. Nothing is recorded.
+var ErrNonPublic = errors.New("fediprobe: non-public address")
+
+type allowKey struct{}
+
 // New returns a Prober whose client refuses loopback, private, link-local
-// and other non-public addresses (the host comes from user input), follows
-// no redirects, and gives each request timeout.
+// and other non-public addresses (the host comes from user input) unless
+// allowed, follows no redirects, uses no proxy, and gives each request
+// timeout.
 func New(timeout time.Duration, userAgent string) *Prober {
-	d := &net.Dialer{Timeout: timeout, Control: publicOnly}
+	p := &Prober{UserAgent: userAgent, Scheme: "https"}
+	strict := &net.Dialer{Timeout: timeout, Control: publicOnly}
+	open := &net.Dialer{Timeout: timeout}
 	tr := &http.Transport{
-		DialContext:           d.DialContext,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if p.AllowPrivate || ctx.Value(allowKey{}) != nil {
+				return open.DialContext(ctx, network, addr)
+			}
+			return strict.DialContext(ctx, network, addr)
+		},
 		TLSHandshakeTimeout:   timeout,
 		ResponseHeaderTimeout: timeout,
 		MaxIdleConnsPerHost:   2,
 		Proxy:                 nil,
 	}
-	return &Prober{
-		Client: &http.Client{
-			Transport:     tr,
-			Timeout:       timeout,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
-		UserAgent: userAgent,
-		Scheme:    "https",
+	p.Client = &http.Client{
+		Transport:     tr,
+		Timeout:       timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+	return p
 }
-
-// ErrBlockedAddress is returned when a host resolves to a non-public address.
-var ErrBlockedAddress = errors.New("fediprobe: non-public address")
 
 func publicOnly(network, address string, _ syscall.RawConn) error {
 	host, _, err := net.SplitHostPort(address)
@@ -116,7 +207,7 @@ func publicOnly(network, address string, _ syscall.RawConn) error {
 	}
 	ip := net.ParseIP(host)
 	if ip == nil || !Public(ip) {
-		return fmt.Errorf("%w: %s", ErrBlockedAddress, host)
+		return fmt.Errorf("%w: %s", ErrNonPublic, host)
 	}
 	return nil
 }
@@ -170,133 +261,323 @@ func NormalizeHost(in string) (string, error) {
 	return strings.ToLower(u.Host), nil
 }
 
-// Probe probes host (already normalized) and decides API and Auth.
+// Probe probes host (already normalized) and decides API and sign-in.
 //
 // It asks as little as it can, one request at a time, and stops as soon as
-// the answer is known (a caller caches the result per host, so a host is
-// probed once, not on every sign-in):
+// the answer is known (spec/SPEC.md sections 3 to 6):
 //
-//	Misskey API + MiAuth      timeline, miauth                 2 requests
-//	Misskey API, no MiAuth    timeline, miauth, OAuth metadata 3
-//	Mastodon API              timeline (404), timeline, OAuth metadata 3
-//	neither                   timeline, timeline               2
+//	Misskey API + MiAuth      timeline, miauth
+//	Misskey API, no MiAuth    timeline, miauth, OAuth metadata
+//	Mastodon API              timeline (404), timeline, OAuth metadata [, /api/v2/instance]
+//	IndieAuth / neither       timeline, timeline, home page [, IndieAuth metadata]
 //
-// The timelines are asked for one note without a token. The Mastodon app
-// registration is not probed: registering at the first sign-in is the probe
-// (POST /api/v1/apps, once per host). A Misskey-API server is never asked the
-// Mastodon paths. NodeInfo (two requests) is read last and only when
-// opts.NodeInfo is set, since it is recorded and never decided on; the caller
-// asks for it when its record of the host lacks it or is old.
-//
-// A 429, a 5xx or a network error stops the whole probe there (the rest stay
-// unasked, Undetermined is set).
-func (p *Prober) Probe(ctx context.Context, host string, opts Options) Caps {
-	r := &probeRun{p: p, host: host}
-	c := Caps{Host: host, Probes: map[string]string{}}
-	step := func(name string, f func() string) string {
-		if r.stopped {
-			return ""
-		}
-		v := f()
-		c.Probes[name] = v
-		return v
+// NodeInfo is read last when opts.NodeInfo is set. A 429, a 5xx or a network
+// error stops the whole probe there (Status undetermined). A host that
+// resolves to non-public addresses only is ErrNonPublic.
+func (p *Prober) Probe(ctx context.Context, host string, opts Options) (Server, error) {
+	if opts.AllowPrivate {
+		ctx = context.WithValue(ctx, allowKey{}, true)
 	}
-	meta := func() {
-		step(ProbeOAuthMeta, func() string {
-			v, pkce, _ := r.oauthMeta(ctx)
-			c.OAuthMetadata, c.PKCE = v == Yes, pkce
+	rec, err := p.probe(ctx, host, nil, opts.NodeInfo, DefaultPolicy)
+	return rec.Server, err
+}
+
+func (p *Prober) now() time.Time {
+	t := time.Now()
+	if p.Now != nil {
+		t = p.Now()
+	}
+	return t.UTC().Truncate(time.Second)
+}
+
+// probe runs the decision probes (and NodeInfo when withNI) and builds the
+// next record from prev (nil: none).
+func (p *Prober) probe(ctx context.Context, host string, prev *Record, withNI bool, pol Policy) (Record, error) {
+	r := p.newRun(ctx, host)
+	s := Server{Host: host, Probes: map[string]string{}, CheckedAt: r.now}
+	var meta *oauthMeta
+	var v2 *v2Instance
+	var ia *OAuthServer
+	metaStep := func() {
+		r.step(s.Probes, ProbeOAuthMeta, func() string {
+			v, m := r.oauthMeta()
+			meta = m
 			return v
 		})
 	}
-	if step(ProbeMisskeyHTL, func() string { return r.misskeyHTL(ctx) }) == Yes {
-		if step(ProbeMiAuth, func() string { return r.miauth(ctx) }) != Yes {
-			meta()
+	if r.step(s.Probes, ProbeMisskeyHTL, r.misskeyHTL) == Yes {
+		if r.step(s.Probes, ProbeMiAuth, r.miauth) != Yes {
+			metaStep()
 		}
-	} else if step(ProbeMastodonHTL, func() string { return r.mastodonHTL(ctx) }) == Yes {
-		meta()
-	}
-	if opts.NodeInfo {
-		step(ProbeNodeInfo, func() string {
-			v, name, ver := r.nodeInfo(ctx)
-			c.Software, c.Version = name, ver
+	} else if r.step(s.Probes, ProbeMastodonHTL, r.mastodonHTL) == Yes {
+		metaStep()
+		if s.Probes[ProbeOAuthMeta] != Yes {
+			r.step(s.Probes, ProbeV2Instance, func() string {
+				v, i := r.v2Instance()
+				v2 = i
+				return v
+			})
+		}
+	} else {
+		r.step(s.Probes, ProbeIndieAuth, func() string {
+			v, o := r.indieAuth()
+			ia = o
 			return v
 		})
 	}
-	decide(&c)
-	switch {
-	case r.refused:
-		c.NonPublic, c.Undetermined = true, false
-	case r.stopped && c.Auth == "":
-		c.Undetermined = true
+	undetermined := decide(&s, meta, v2, ia)
+
+	rec := Record{Server: s, FirstSeen: r.now}
+	if prev != nil {
+		if !prev.FirstSeen.IsZero() {
+			rec.FirstSeen = prev.FirstSeen
+		}
+		rec.NodeInfo = prev.NodeInfo
+		if prev.Info != nil {
+			info := prev.Info.nodeInfoPart()
+			rec.Info = &info
+		}
+		if v, ok := prev.Probes[ProbeNodeInfo]; ok && !withNI {
+			rec.Probes[ProbeNodeInfo] = v
+		}
 	}
-	return c
-}
-
-// Options select the optional parts of a probe.
-type Options struct {
-	// NodeInfo also reads the software name and version (two more requests).
-	NodeInfo bool
-}
-
-// probeRun is one host's probe; stopped is set by the first answer that
-// asks us to back off.
-type probeRun struct {
-	p       *Prober
-	host    string
-	stopped bool
-	refused bool
-}
-
-func (r *probeRun) do(ctx context.Context, method, path, jsonBody string) (int, []byte, string) {
-	st, body, out := r.p.do(ctx, method, r.host, path, jsonBody)
-	switch {
-	case out == Refused:
-		r.stopped, r.refused = true, true
-	case out == Unknown && (st == 0 || st == http.StatusTooManyRequests || st >= 500):
-		r.stopped = true
+	if v2 != nil {
+		rec.Info = v2.addTo(rec.Info)
 	}
-	return st, body, out
+	if withNI && !r.stopped {
+		r.nodeInfo(&rec, prev, pol)
+	}
+	if r.refused {
+		return Record{}, ErrNonPublic
+	}
+	if r.redirectTo != "" {
+		rec.RedirectTo = r.redirectTo
+	}
+	rec.Status = StatusOK
+	if undetermined || (r.stopped && len(rec.SignIn) == 0) {
+		rec.Status, rec.Reason = StatusUndetermined, r.reason
+	}
+	rec.Info = rec.Info.orNil()
+	return rec, nil
 }
 
-// decide picks the API and the sign-in method from the probe outcomes.
-// A host speaking both APIs (a Misskey fork with a Mastodon compatibility
-// layer) is read through its native Misskey API.
-func decide(c *Caps) {
-	pr := c.Probes
+// decide picks the API and the sign-in method from the probe outcomes
+// (spec section 6). A host speaking both APIs is read through its native
+// Misskey API. It reports whether a missing answer may be a block.
+func decide(s *Server, meta *oauthMeta, v2 *v2Instance, ia *OAuthServer) bool {
+	pr := s.Probes
 	switch {
 	case pr[ProbeMisskeyHTL] == Yes:
-		c.API = APIMisskey
+		s.API = APIMisskey
 		switch {
 		case pr[ProbeMiAuth] == Yes:
-			c.Auth = AuthMiAuth
-		case c.OAuthMetadata && c.PKCE:
-			c.Auth = AuthMisskeyOAuth2 // IndieAuth style: PKCE is mandatory there
+			s.SignIn = []string{AuthMiAuth}
+		case pr[ProbeOAuthMeta] == Yes && meta.pkce:
+			s.SignIn = []string{AuthMisskeyOAuth2} // IndieAuth style: PKCE is mandatory there
+			s.OAuth = meta.server(s.Host, false)
 		default:
-			c.Undetermined = pr[ProbeMiAuth] == Unknown || pr[ProbeOAuthMeta] == Unknown
+			return pr[ProbeMiAuth] == Unknown || pr[ProbeOAuthMeta] == Unknown
 		}
 	case pr[ProbeMastodonHTL] == Yes:
-		c.API = APIMastodon
-		c.Auth = AuthMastodonOAuth // registration at the first sign-in confirms it
+		s.API = APIMastodon
+		s.SignIn = []string{AuthMastodonOAuth} // registration at the first sign-in confirms it
+		switch {
+		case pr[ProbeOAuthMeta] == Yes:
+			s.MastodonStage = StageMetadata
+			s.OAuth = meta.server(s.Host, true)
+		case pr[ProbeV2Instance] == Yes:
+			s.MastodonStage = StageV2
+			s.OAuth = convention(s.Host)
+		default:
+			s.MastodonStage = StageV1
+			s.OAuth = convention(s.Host)
+		}
+		if v2 != nil && v2.apiVersion > 0 {
+			s.MastodonAPIVersion = v2.apiVersion
+		}
+	case pr[ProbeIndieAuth] == Yes:
+		s.SignIn = []string{AuthIndieAuth}
+		s.OAuth = ia
 	default:
-		c.Undetermined = pr[ProbeMisskeyHTL] == Unknown || pr[ProbeMastodonHTL] == Unknown
+		return pr[ProbeMisskeyHTL] == Unknown || pr[ProbeMastodonHTL] == Unknown || pr[ProbeIndieAuth] == Unknown
+	}
+	return false
+}
+
+// convention is the Mastodon OAuth paths, for a host without metadata.
+func convention(host string) *OAuthServer {
+	return &OAuthServer{
+		Source:                SourceConvention,
+		AuthorizationEndpoint: "https://" + host + "/oauth/authorize",
+		TokenEndpoint:         "https://" + host + "/oauth/token",
+		RegistrationEndpoint:  "https://" + host + "/api/v1/apps",
+	}
+}
+
+// probeRun is one host's run of requests; stopped is set by the first
+// answer that asks us to back off.
+type probeRun struct {
+	p          *Prober
+	ctx        context.Context
+	host       string
+	now        time.Time
+	stopped    bool
+	refused    bool
+	lastReason string // the reason of the latest unknown answer
+	reason     string // the reason of the first unknown probe
+	redirectTo string
+}
+
+func (p *Prober) newRun(ctx context.Context, host string) *probeRun {
+	if p.AllowPrivate {
+		ctx = context.WithValue(ctx, allowKey{}, true)
+	}
+	return &probeRun{p: p, ctx: ctx, host: host, now: p.now()}
+}
+
+// step runs one probe unless the run was stopped, and records its outcome.
+func (r *probeRun) step(probes map[string]string, name string, f func() string) string {
+	if r.stopped {
+		return ""
+	}
+	v := f()
+	if r.refused {
+		return ""
+	}
+	probes[name] = v
+	if v == Unknown && r.reason == "" {
+		r.reason = r.lastReason
+	}
+	return v
+}
+
+type response struct {
+	st   int
+	body []byte
+	hdr  http.Header
+	out  string // "" when the answer is to be read; otherwise the outcome
+}
+
+type reqOpts struct {
+	body    string            // a JSON request body
+	accept  string            // default application/json
+	limit   int64             // default bodyLimit; -1 reads nothing
+	raw     bool              // a non-JSON answer is the caller's to read
+	headers map[string]string // e.g. conditional request headers
+}
+
+// req sends one request and classifies the answer (spec section 3).
+func (r *probeRun) req(method, path string, o reqOpts) response {
+	var rd io.Reader
+	if o.body != "" {
+		rd = strings.NewReader(o.body)
+	}
+	req, err := http.NewRequestWithContext(r.ctx, method, r.p.Scheme+"://"+r.host+path, rd)
+	if err != nil {
+		return response{out: No}
+	}
+	if o.body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if o.accept == "" {
+		o.accept = "application/json"
+	}
+	req.Header.Set("Accept", o.accept)
+	if r.p.UserAgent != "" {
+		req.Header.Set("User-Agent", r.p.UserAgent)
+	}
+	for k, v := range o.headers {
+		req.Header.Set(k, v)
+	}
+	if !r.p.AllowPrivate && r.ctx.Value(allowKey{}) != nil {
+		req.Close = true // a connection allowed for this probe only is not pooled
+	}
+	resp, err := r.p.Client.Do(req)
+	if err != nil {
+		if errors.Is(err, ErrNonPublic) {
+			r.stopped, r.refused = true, true
+			return response{out: Unknown}
+		}
+		return r.stop(ReasonNetwork, response{})
+	}
+	defer resp.Body.Close()
+	var body []byte
+	if o.limit >= 0 {
+		lim := o.limit
+		if lim == 0 {
+			lim = bodyLimit
+		}
+		body, err = io.ReadAll(io.LimitReader(resp.Body, lim))
+		if err != nil {
+			return r.stop(ReasonNetwork, response{})
+		}
+	}
+	res := response{st: resp.StatusCode, body: body, hdr: resp.Header}
+	st := res.st
+	switch {
+	case st == http.StatusNotFound || st == http.StatusMethodNotAllowed || st == http.StatusGone || st == http.StatusNotImplemented:
+		res.out = No
+	case st == http.StatusTooManyRequests:
+		return r.stop(ReasonRateLimited, res)
+	case st >= 500:
+		return r.stop(ReasonServerError, res)
+	case st >= 300 && st < 400:
+		r.noteRedirect(resp.Header.Get("Location"))
+		res.out = No // redirects are not followed
+	}
+	if res.out != "" || o.raw {
+		return res
+	}
+	if !isJSON(resp.Header.Get("Content-Type")) || (o.limit >= 0 && !json.Valid(body)) {
+		if st == http.StatusForbidden || st == http.StatusUnauthorized {
+			r.lastReason = ReasonBlocked
+			res.out = Unknown // a WAF or challenge page in front
+		} else {
+			res.out = No // SPA fallback: 200 HTML for any path
+		}
+	}
+	return res
+}
+
+func (r *probeRun) stop(reason string, res response) response {
+	r.stopped, r.lastReason = true, reason
+	res.out = Unknown
+	return res
+}
+
+// noteRedirect records the first Location that points to another host.
+func (r *probeRun) noteRedirect(loc string) {
+	if r.redirectTo != "" || loc == "" {
+		return
+	}
+	u, err := url.Parse(loc)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return
+	}
+	h := strings.ToLower(u.Host)
+	if (u.Scheme == "https" && strings.HasSuffix(h, ":443")) || (u.Scheme == "http" && strings.HasSuffix(h, ":80")) {
+		h = h[:strings.LastIndex(h, ":")]
+	}
+	if h != r.host {
+		r.redirectTo = h
 	}
 }
 
 // ---- probes ----
 
-func (r *probeRun) miauth(ctx context.Context) string {
+func (r *probeRun) miauth() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
 	b[6] = b[6]&0x0f | 0x40 // UUID v4
 	b[8] = b[8]&0x3f | 0x80
 	id := hex.EncodeToString(b)
 	id = id[:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:]
-	st, body, out := r.do(ctx, http.MethodPost, "/api/miauth/"+id+"/check", "{}")
-	if out != "" {
-		return out
+	res := r.req(http.MethodPost, "/api/miauth/"+id+"/check", reqOpts{body: "{}"})
+	if res.out != "" {
+		return res.out
 	}
 	var v map[string]any
-	if st == http.StatusOK && json.Unmarshal(body, &v) == nil {
+	if res.st == http.StatusOK && json.Unmarshal(res.body, &v) == nil {
 		if _, ok := v["ok"].(bool); ok {
 			return Yes
 		}
@@ -306,163 +587,176 @@ func (r *probeRun) miauth(ctx context.Context) string {
 
 // misskeyHTL: an array of notes (some forks serve a timeline without a
 // token) or a Misskey error object {"error":{"code":...}}.
-func (r *probeRun) misskeyHTL(ctx context.Context) string {
-	st, body, out := r.do(ctx, http.MethodPost, "/api/notes/timeline", `{"limit":1}`)
-	if out != "" {
-		return out
+func (r *probeRun) misskeyHTL() string {
+	res := r.req(http.MethodPost, "/api/notes/timeline", reqOpts{body: `{"limit":1}`})
+	if res.out != "" {
+		return res.out
 	}
-	if st == http.StatusOK {
+	if res.st == http.StatusOK {
 		var arr []json.RawMessage
-		if json.Unmarshal(body, &arr) == nil {
+		if json.Unmarshal(res.body, &arr) == nil {
 			return Yes
 		}
 		return No
 	}
-	if misskeyError(body) {
+	if misskeyError(res.body) {
 		return Yes
 	}
 	return No
 }
 
 // mastodonHTL: 401 {"error":"..."} without a token (a string, where
-// Misskey's error is an object).
-func (r *probeRun) mastodonHTL(ctx context.Context) string {
-	st, body, out := r.do(ctx, http.MethodGet, "/api/v1/timelines/home", "")
-	if out != "" {
-		return out
+// Misskey's error is an object). A 401 whose text/plain body is such JSON
+// counts too (Mitra).
+func (r *probeRun) mastodonHTL() string {
+	res := r.req(http.MethodGet, "/api/v1/timelines/home", reqOpts{})
+	if res.out == Unknown && res.st == http.StatusUnauthorized && mediaType(res.hdr.Get("Content-Type")) == "text/plain" &&
+		json.Valid(res.body) && mastodonError(res.body) {
+		return Yes
 	}
-	switch st {
+	if res.out != "" {
+		return res.out
+	}
+	switch res.st {
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusUnprocessableEntity:
-		if mastodonError(body) {
+		if mastodonError(res.body) {
 			return Yes
 		}
 	case http.StatusOK:
 		var arr []json.RawMessage
-		if json.Unmarshal(body, &arr) == nil {
+		if json.Unmarshal(res.body, &arr) == nil {
 			return Yes
 		}
 	}
 	return No
 }
 
-func (r *probeRun) oauthMeta(ctx context.Context) (string, bool, bool) {
-	st, body, out := r.do(ctx, http.MethodGet, "/.well-known/oauth-authorization-server", "")
-	if out != "" {
-		return out, false, false
+type oauthMeta struct {
+	auth, token, apps string
+	scopes            []string
+	pkce              bool
+}
+
+func (m *oauthMeta) server(host string, mastodon bool) *OAuthServer {
+	o := &OAuthServer{Source: SourceMetadata, AuthorizationEndpoint: m.auth, TokenEndpoint: m.token, Scopes: m.scopes, PKCES256: m.pkce}
+	if mastodon {
+		o.RegistrationEndpoint = m.apps
+		if o.RegistrationEndpoint == "" {
+			o.RegistrationEndpoint = "https://" + host + "/api/v1/apps"
+		}
 	}
-	var m struct {
-		Auth    string   `json:"authorization_endpoint"`
-		Token   string   `json:"token_endpoint"`
-		Methods []string `json:"code_challenge_methods_supported"`
-		Apps    string   `json:"app_registration_endpoint"` // Mastodon's own field
+	return o
+}
+
+// oauthMeta reads RFC 8414 metadata. Endpoints must be https on the host
+// itself; metadata pointing elsewhere is OtherHost.
+func (r *probeRun) oauthMeta() (string, *oauthMeta) {
+	res := r.req(http.MethodGet, "/.well-known/oauth-authorization-server", reqOpts{})
+	if res.out != "" {
+		return res.out, nil
 	}
-	if st != http.StatusOK || json.Unmarshal(body, &m) != nil || m.Auth == "" || m.Token == "" {
-		return No, false, false
+	var raw struct {
+		Auth    any `json:"authorization_endpoint"`
+		Token   any `json:"token_endpoint"`
+		Methods any `json:"code_challenge_methods_supported"`
+		Scopes  any `json:"scopes_supported"`
+		Apps    any `json:"app_registration_endpoint"` // Mastodon's own field
 	}
-	pkce := false
-	for _, x := range m.Methods {
+	if res.st != http.StatusOK || json.Unmarshal(res.body, &raw) != nil {
+		return No, nil
+	}
+	m := &oauthMeta{auth: str(raw.Auth), token: str(raw.Token), apps: str(raw.Apps)}
+	if m.auth == "" || m.token == "" {
+		return No, nil
+	}
+	if !r.sameHTTPS(m.auth) || !r.sameHTTPS(m.token) {
+		return OtherHost, nil
+	}
+	if !r.sameHTTPS(m.apps) {
+		m.apps = ""
+	}
+	for _, x := range strs(raw.Methods, 0) {
 		if x == "S256" {
-			pkce = true
+			m.pkce = true
 		}
 	}
-	return Yes, pkce, m.Apps != ""
+	m.scopes = strs(raw.Scopes, arrayLimit)
+	return Yes, m
 }
 
-func (r *probeRun) nodeInfo(ctx context.Context) (string, string, string) {
-	host := r.host
-	st, body, out := r.do(ctx, http.MethodGet, "/.well-known/nodeinfo", "")
-	if out != "" {
-		return out, "", ""
-	}
-	var idx struct {
-		Links []struct{ Rel, Href string } `json:"links"`
-	}
-	if st != http.StatusOK || json.Unmarshal(body, &idx) != nil {
-		return No, "", ""
-	}
-	best, bestRel := "", ""
-	for _, l := range idx.Links {
-		if strings.HasPrefix(l.Rel, "http://nodeinfo.diaspora.software/ns/schema/2.") && l.Rel > bestRel {
-			best, bestRel = l.Href, l.Rel
-		}
-	}
-	u, err := url.Parse(best)
-	if best == "" || err != nil || !strings.EqualFold(u.Host, host) {
-		return No, "", "" // only the host itself is fetched
-	}
-	path := u.EscapedPath()
-	if u.RawQuery != "" {
-		path += "?" + u.RawQuery
-	}
-	st, body, out = r.do(ctx, http.MethodGet, path, "")
-	if out != "" {
-		return out, "", ""
-	}
-	var ni struct {
-		Software struct{ Name, Version string } `json:"software"`
-	}
-	if st != http.StatusOK || json.Unmarshal(body, &ni) != nil || ni.Software.Name == "" {
-		return No, "", ""
-	}
-	return Yes, clip(ni.Software.Name, 100), clip(ni.Software.Version, 100)
+// sameHTTPS: an https URL on the probed host.
+func (r *probeRun) sameHTTPS(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && u.Scheme == "https" && strings.EqualFold(u.Host, r.host)
 }
 
-// do sends one request. out is "" when a JSON body came back with a status
-// worth reading; otherwise it is the outcome itself (No or Unknown).
-func (p *Prober) do(ctx context.Context, method, host, path, jsonBody string) (int, []byte, string) {
-	var rd io.Reader
-	if jsonBody != "" {
-		rd = strings.NewReader(jsonBody)
+type v2Instance struct {
+	version    string
+	apiVersion int
+	apiVers    map[string]int
+	search     string // Yes | No | Unknown
+}
+
+func (v *v2Instance) addTo(i *Info) *Info {
+	if i == nil {
+		i = &Info{}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, p.Scheme+"://"+host+path, rd)
-	if err != nil {
-		return 0, nil, No
+	i.MastodonVersion, i.APIVersions = v.version, v.apiVers
+	return i
+}
+
+// v2Instance: GET /api/v2/instance answers a JSON object.
+func (r *probeRun) v2Instance() (string, *v2Instance) {
+	res := r.req(http.MethodGet, "/api/v2/instance", reqOpts{})
+	if res.out != "" {
+		return res.out, nil
 	}
-	if jsonBody != "" {
-		req.Header.Set("Content-Type", "application/json")
+	var m map[string]any
+	if res.st != http.StatusOK || json.Unmarshal(res.body, &m) != nil || m == nil {
+		return No, nil
 	}
-	req.Header.Set("Accept", "application/json")
-	if p.UserAgent != "" {
-		req.Header.Set("User-Agent", p.UserAgent)
-	}
-	resp, err := p.Client.Do(req)
-	if err != nil {
-		if errors.Is(err, ErrBlockedAddress) {
-			return 0, nil, Refused
+	v := &v2Instance{version: clip(str(m["version"]), stringLimit), search: Unknown}
+	if av, ok := m["api_versions"].(map[string]any); ok {
+		v.apiVers = map[string]int{}
+		for _, k := range sortedKeys(av) {
+			if len(v.apiVers) >= arrayLimit {
+				break
+			}
+			if n, ok := integer(av[k]); ok {
+				v.apiVers[clip(k, stringLimit)] = int(n)
+			}
 		}
-		return 0, nil, Unknown
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
-	if err != nil {
-		return 0, nil, Unknown
-	}
-	st := resp.StatusCode
-	switch {
-	case st == http.StatusNotFound || st == http.StatusMethodNotAllowed || st == http.StatusGone || st == http.StatusNotImplemented:
-		return st, body, No
-	case st == http.StatusTooManyRequests || st >= 500:
-		return st, body, Unknown
-	case st >= 300 && st < 400:
-		return st, body, No // redirects are not followed (to the web UI, another host, ...)
-	}
-	if !isJSON(resp.Header.Get("Content-Type")) || !json.Valid(body) {
-		if st == http.StatusForbidden || st == http.StatusUnauthorized {
-			return st, body, Unknown // a WAF or challenge page in front
+		if n, ok := integer(av["mastodon"]); ok && n > 0 {
+			v.apiVersion = int(n)
 		}
-		return st, body, No // SPA fallback: 200 HTML for any path
+		if len(v.apiVers) == 0 {
+			v.apiVers = nil
+		}
 	}
-	return st, body, ""
+	if c, ok := m["configuration"].(map[string]any); ok {
+		if s, ok := c["search"].(map[string]any); ok {
+			if b, ok := s["enabled"].(bool); ok {
+				v.search = map[bool]string{true: Yes, false: No}[b]
+			}
+		}
+	}
+	return Yes, v
 }
 
 func isJSON(ct string) bool {
-	// A bad parameter does not make the type unreadable: NodeInfo servers
-	// (Akkoma, Mobilizon, Funkwhale) send an unquoted profile=http://...#.
+	mt := mediaType(ct)
+	return mt == "application/json" || (strings.HasSuffix(mt, "+json") && strings.Contains(mt, "/"))
+}
+
+// mediaType is the media type of a Content-Type, lower case. A bad
+// parameter does not make the type unreadable: NodeInfo servers (Akkoma,
+// Mobilizon, Funkwhale) send an unquoted profile=http://...#.
+func mediaType(ct string) string {
 	mt, _, err := mime.ParseMediaType(ct)
 	if err != nil && !errors.Is(err, mime.ErrInvalidMediaParameter) {
-		return false
+		return ""
 	}
-	return mt == "application/json" || (strings.HasSuffix(mt, "+json") && strings.Contains(mt, "/"))
+	return mt
 }
 
 func misskeyError(body []byte) bool {
@@ -489,4 +783,33 @@ func clip(s string, n int) string {
 		return string(r[:n])
 	}
 	return s
+}
+
+func str(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+// strs keeps the strings of a JSON array, each clipped, at most max (0: all).
+func strs(v any, max int) []string {
+	a, _ := v.([]any)
+	var out []string
+	for _, x := range a {
+		if s, ok := x.(string); ok {
+			if max > 0 && len(out) >= max {
+				break
+			}
+			out = append(out, clip(s, stringLimit))
+		}
+	}
+	return out
+}
+
+// integer reads a JSON number that is a whole number.
+func integer(v any) (int64, bool) {
+	f, ok := v.(float64)
+	if !ok || f != float64(int64(f)) {
+		return 0, false
+	}
+	return int64(f), true
 }

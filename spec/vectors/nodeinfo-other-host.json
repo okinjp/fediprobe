@@ -1,6 +1,6 @@
 {
   "name": "nodeinfo-other-host",
-  "description": "NodeInfo の href が別ホストなら取りに行かない",
+  "description": "NodeInfo の href が別ホストなら取りに行かず、other_host と記録する",
   "options": {
     "nodeinfo": true
   },
@@ -32,13 +32,16 @@
     "oauth_metadata": true,
     "pkce_s256": true,
     "undetermined": false,
+    "reason": "",
+    "mastodon_stage": "metadata",
+    "redirect_to": "",
     "software": "",
     "version": "",
     "probes": {
       "misskey_htl": "no",
       "mastodon_htl": "yes",
       "oauth_metadata": "yes",
-      "nodeinfo": "no"
+      "nodeinfo": "other_host"
     },
     "requests": [
       "POST /api/notes/timeline",

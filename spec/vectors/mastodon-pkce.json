@@ -24,8 +24,18 @@
     "oauth_metadata": true,
     "pkce_s256": true,
     "undetermined": false,
+    "reason": "",
+    "mastodon_stage": "metadata",
+    "redirect_to": "",
     "software": "",
     "version": "",
+    "oauth": {
+      "source": "metadata",
+      "authorization_endpoint": "https://{host}/oauth/authorize",
+      "token_endpoint": "https://{host}/oauth/token",
+      "registration_endpoint": "https://{host}/api/v1/apps",
+      "pkce_s256": true
+    },
     "probes": {
       "misskey_htl": "no",
       "mastodon_htl": "yes",

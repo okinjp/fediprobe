@@ -19,6 +19,9 @@
     "oauth_metadata": false,
     "pkce_s256": false,
     "undetermined": true,
+    "reason": "server_error",
+    "mastodon_stage": "",
+    "redirect_to": "",
     "software": "",
     "version": "",
     "probes": {

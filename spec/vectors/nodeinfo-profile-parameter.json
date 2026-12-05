@@ -37,6 +37,9 @@
     "oauth_metadata": false,
     "pkce_s256": false,
     "undetermined": false,
+    "reason": "",
+    "mastodon_stage": "",
+    "redirect_to": "",
     "software": "mobilizon",
     "version": "5.2.4",
     "probes": {

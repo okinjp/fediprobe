@@ -6,8 +6,9 @@ namespace Fediprobe;
 
 /**
  * Transport over ext-curl: resolves the host itself, refuses non-public
- * addresses and pins curl to the addresses it checked (no second lookup),
- * follows no redirects, uses no proxy, and reads at most 256 KiB.
+ * addresses (unless $allowPrivate) and pins curl to the addresses it checked
+ * (no second lookup), follows no redirects, uses no proxy, and reads at most
+ * 256 KiB.
  */
 final class CurlTransport implements Transport
 {
@@ -19,10 +20,12 @@ final class CurlTransport implements Transport
     /**
      * @param float $timeout seconds, per request
      * @param (callable(string):bool)|null $allowAddress default Host::isPublic; tests only
+     * @param bool $allowPrivate connect to loopback, private and other non-public addresses too
+     *                           (spec section 15: a server on the LAN, tests). Default: refused.
      */
-    public function __construct(private readonly float $timeout = 10.0, ?callable $allowAddress = null)
+    public function __construct(private readonly float $timeout = 10.0, ?callable $allowAddress = null, bool $allowPrivate = false)
     {
-        $this->allow = \Closure::fromCallable($allowAddress ?? [Host::class, 'isPublic']);
+        $this->allow = $allowPrivate ? fn (string $ip): bool => true : \Closure::fromCallable($allowAddress ?? [Host::class, 'isPublic']);
     }
 
     public function send(string $method, string $url, ?string $body, array $headers): Response
@@ -35,13 +38,14 @@ final class CurlTransport implements Transport
         $port = $u['port'] ?? ($u['scheme'] === 'http' ? 80 : 443);
         $addrs = array_values(array_filter($this->resolve($name), $this->allow));
         if ($addrs === []) {
-            throw new BlockedAddress('fediprobe: non-public address: ' . $name);
+            throw new NonPublic('fediprobe: non-public address: ' . $name);
         }
         $pin = array_map(fn (string $a) => str_contains($a, ':') ? '[' . $a . ']' : $a, $addrs);
 
         $buf = '';
         $truncated = false;
         $ct = '';
+        $rh = [];
         $h = [];
         foreach ($headers as $k => $v) {
             $h[] = $k . ': ' . $v;
@@ -59,9 +63,18 @@ final class CurlTransport implements Transport
             CURLOPT_CONNECTTIMEOUT_MS => (int) ($this->timeout * 1000),
             CURLOPT_TIMEOUT_MS => (int) ($this->timeout * 1000),
             CURLOPT_COOKIEFILE => '',
-            CURLOPT_HEADERFUNCTION => function ($ch, string $line) use (&$ct): int {
-                if (stripos($line, 'content-type:') === 0) {
-                    $ct = trim(substr($line, 13));
+            CURLOPT_HEADERFUNCTION => function ($ch, string $line) use (&$ct, &$rh): int {
+                $i = strpos($line, ':');
+                if ($i !== false) {
+                    $k = strtolower(trim(substr($line, 0, $i)));
+                    $v = trim(substr($line, $i + 1));
+                    $rh[$k][] = $v;
+                    if ($k === 'content-type') {
+                        $ct = $v;
+                    }
+                } elseif (str_starts_with($line, 'HTTP/')) {
+                    $rh = []; // a new response (e.g. after 100 Continue)
+                    $ct = '';
                 }
                 return strlen($line);
             },
@@ -84,7 +97,7 @@ final class CurlTransport implements Transport
         if ($ok === false && !($truncated && $status > 0)) {
             throw new NetworkError($err !== '' ? $err : 'request failed');
         }
-        return new Response($status, $ct, $buf);
+        return new Response($status, $ct, $buf, $rh);
     }
 
     /** @return list<string> */

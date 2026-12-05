@@ -24,15 +24,20 @@
     "oauth_metadata": false,
     "pkce_s256": false,
     "undetermined": false,
+    "reason": "",
+    "mastodon_stage": "",
+    "redirect_to": "",
     "software": "",
     "version": "",
     "probes": {
       "misskey_htl": "no",
-      "mastodon_htl": "no"
+      "mastodon_htl": "no",
+      "indieauth": "no"
     },
     "requests": [
       "POST /api/notes/timeline",
-      "GET /api/v1/timelines/home"
+      "GET /api/v1/timelines/home",
+      "GET /"
     ]
   }
 }

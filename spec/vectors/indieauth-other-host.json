@@ -1,0 +1,38 @@
+{
+  "name": "indieauth-other-host",
+  "description": "IndieAuth: エンドポイントが別ホスト(委任)なら採用しない(エンドポイントは https で同じホストだけ)。other_host と記録し、未対応",
+  "responses": {
+    "GET /": {
+      "status": 200,
+      "content_type": "text/html; charset=utf-8",
+      "body": "<html><head><link rel=\"authorization_endpoint\" href=\"https://indieauth.example/auth\"><link rel=\"token_endpoint\" href=\"https://tokens.example/token\"></head></html>"
+    }
+  },
+  "default": {
+    "status": 404,
+    "content_type": "text/html; charset=utf-8",
+    "body": "<!DOCTYPE html><html></html>"
+  },
+  "expect": {
+    "api": "",
+    "auth": "",
+    "oauth_metadata": false,
+    "pkce_s256": false,
+    "undetermined": false,
+    "reason": "",
+    "mastodon_stage": "",
+    "redirect_to": "",
+    "software": "",
+    "version": "",
+    "probes": {
+      "misskey_htl": "no",
+      "mastodon_htl": "no",
+      "indieauth": "other_host"
+    },
+    "requests": [
+      "POST /api/notes/timeline",
+      "GET /api/v1/timelines/home",
+      "GET /"
+    ]
+  }
+}

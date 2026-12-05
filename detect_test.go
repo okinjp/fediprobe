@@ -3,6 +3,7 @@ package fediprobe
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net"
@@ -62,7 +63,7 @@ func mastodonLike(meta, pkce bool) http.HandlerFunc {
 			if !pkce {
 				m = `[]`
 			}
-			writeJSON(w, 200, `{"authorization_endpoint":"https://x/oauth/authorize","token_endpoint":"https://x/oauth/token","code_challenge_methods_supported":`+m+`}`)
+			writeJSON(w, 200, `{"authorization_endpoint":"https://`+r.Host+`/oauth/authorize","token_endpoint":"https://`+r.Host+`/oauth/token","code_challenge_methods_supported":`+m+`}`)
 		case r.URL.Path == "/.well-known/nodeinfo":
 			// another host: not followed
 			writeJSON(w, 200, `{"links":[{"rel":"http://nodeinfo.diaspora.software/ns/schema/2.0","href":"https://elsewhere.example/nodeinfo/2.0"}]}`)
@@ -72,7 +73,7 @@ func mastodonLike(meta, pkce bool) http.HandlerFunc {
 	}
 }
 
-func probe(t *testing.T, h http.Handler) Caps {
+func probe(t *testing.T, h http.Handler) Server {
 	t.Helper()
 	srv := httptest.NewUnstartedServer(h)
 	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
@@ -82,8 +83,14 @@ func probe(t *testing.T, h http.Handler) Caps {
 	p.Client.Timeout = 5 * time.Second
 	p.Client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	host := strings.TrimPrefix(srv.URL, "https://")
-	return p.Probe(context.Background(), host, Options{NodeInfo: true})
+	s, err := p.Probe(context.Background(), host, Options{NodeInfo: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
 }
+
+func pkce(s Server) bool { return s.OAuth != nil && s.OAuth.PKCES256 }
 
 func TestProbe(t *testing.T) {
 	both := func(w http.ResponseWriter, r *http.Request) {
@@ -114,9 +121,9 @@ func TestProbe(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			c := probe(t, tc.h)
-			if c.API != tc.api || c.Auth != tc.auth || c.PKCE != tc.pkce || c.Software != tc.software || c.Undetermined != tc.undetermined {
-				t.Fatalf("got api=%q auth=%q pkce=%v software=%q undetermined=%v probes=%v",
-					c.API, c.Auth, c.PKCE, c.Software, c.Undetermined, c.Probes)
+			sw, _ := c.Info.software()
+			if c.API != tc.api || c.Preferred() != tc.auth || pkce(c) != tc.pkce || sw != tc.software || (c.Status == StatusUndetermined) != tc.undetermined {
+				t.Fatalf("got %+v", c)
 			}
 		})
 	}
@@ -131,7 +138,7 @@ func TestMisskeyAnonymousTimeline(t *testing.T) {
 		}
 		misskeyLike(true, false)(w, r)
 	}))
-	if c.API != APIMisskey || c.Auth != AuthMiAuth {
+	if c.API != APIMisskey || c.Preferred() != AuthMiAuth {
 		t.Fatalf("%+v", c)
 	}
 }
@@ -140,7 +147,7 @@ func TestNoRedirect(t *testing.T) {
 	c := probe(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "https://elsewhere.example"+r.URL.Path, http.StatusFound)
 	}))
-	if c.API != "" || c.Undetermined {
+	if c.API != "" || c.Status != StatusOK || c.RedirectTo != "elsewhere.example" {
 		t.Fatalf("%+v", c)
 	}
 }
@@ -181,12 +188,25 @@ func readSpec(t *testing.T, path string, v any) {
 }
 
 func TestNewRefusesPrivate(t *testing.T) {
-	srv := httptest.NewTLSServer(misskeyLike(true, true))
+	rc := &recorder{h: misskeyLike(true, true)}
+	srv := httptest.NewUnstartedServer(rc)
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	srv.StartTLS()
 	defer srv.Close()
 	p := New(2*time.Second, "test")
-	c := p.Probe(context.Background(), strings.TrimPrefix(srv.URL, "https://"), Options{})
-	if c.API != "" || !c.NonPublic || c.Undetermined || c.Probes[ProbeMisskeyHTL] != Refused || len(c.Probes) != 1 {
-		t.Fatalf("loopback was probed: %+v", c)
+	p.Client.Transport.(*http.Transport).TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	c, err := p.Probe(context.Background(), strings.TrimPrefix(srv.URL, "https://"), Options{})
+	if !errors.Is(err, ErrNonPublic) || rc.count() != 0 {
+		t.Fatalf("loopback was probed: %+v %v", c, err)
+	}
+	// allowed for one probe: it connects
+	_, err = p.Probe(context.Background(), strings.TrimPrefix(srv.URL, "https://"), Options{AllowPrivate: true})
+	if errors.Is(err, ErrNonPublic) || rc.count() == 0 {
+		t.Fatalf("AllowPrivate did not connect: %v", err)
+	}
+	// and the next probe without it is refused again (no pooled connection)
+	if _, err = p.Probe(context.Background(), strings.TrimPrefix(srv.URL, "https://"), Options{}); !errors.Is(err, ErrNonPublic) || rc.count() != 0 {
+		t.Fatalf("refused again: %v", err)
 	}
 }
 
@@ -219,7 +239,7 @@ func TestOrderSparesServer(t *testing.T) {
 	t.Run("misskey is never asked mastodon paths", func(t *testing.T) {
 		rc := &recorder{h: misskeyLike(true, true)}
 		c := probe(t, rc)
-		if c.Auth != AuthMiAuth || rc.asked("POST /api/v1/") || rc.asked("GET /api/v1/") {
+		if c.Preferred() != AuthMiAuth || rc.asked("POST /api/v1/") || rc.asked("GET /api/v1/") {
 			t.Fatalf("%+v %v", c, rc.got)
 		}
 	})
@@ -230,15 +250,15 @@ func TestOrderSparesServer(t *testing.T) {
 		srv.StartTLS()
 		defer srv.Close()
 		p := &Prober{Client: srv.Client(), Scheme: "https"}
-		c := p.Probe(context.Background(), strings.TrimPrefix(srv.URL, "https://"), Options{})
-		if c.Auth != AuthMiAuth || len(rc.got) != 2 {
+		c, _ := p.Probe(context.Background(), strings.TrimPrefix(srv.URL, "https://"), Options{})
+		if c.Preferred() != AuthMiAuth || len(rc.got) != 2 {
 			t.Fatalf("%+v %v", c, rc.got)
 		}
 	})
 	t.Run("mastodon: never asked to register an app", func(t *testing.T) {
 		rc := &recorder{h: mastodonLike(true, true)}
 		c := probe(t, rc)
-		if c.Auth != AuthMastodonOAuth || !c.PKCE || rc.asked("POST /api/v1/apps") || rc.asked("POST /api/miauth/") {
+		if c.Preferred() != AuthMastodonOAuth || !pkce(c) || rc.asked("POST /api/v1/apps") || rc.asked("POST /api/miauth/") || rc.asked("GET /api/v2/instance") {
 			t.Fatalf("%+v %v", c, rc.got)
 		}
 	})
@@ -248,7 +268,7 @@ func TestOrderSparesServer(t *testing.T) {
 			writeJSON(w, 429, `{}`)
 		})}
 		c := probe(t, rc)
-		if len(rc.got) != 1 || !c.Undetermined {
+		if len(rc.got) != 1 || c.Status != StatusUndetermined || c.Reason != ReasonRateLimited {
 			t.Fatalf("%+v %v", c, rc.got)
 		}
 	})

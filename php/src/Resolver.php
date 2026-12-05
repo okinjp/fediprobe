@@ -6,7 +6,7 @@ namespace Fediprobe;
 
 /**
  * Answers "which API and sign-in method does this host offer" from its
- * Store, and probes only when the Policy says the record is due.
+ * Store, and asks the host only when the Policy says the record is due.
  *
  * PHP serves one request per process, so concurrent sign-ins to one host
  * are not merged here as the Go Resolver does; a FileStore's lock keeps the
@@ -27,37 +27,87 @@ final class Resolver
     }
 
     /**
-     * @param string $input a host, @user@host or a URL
-     * @param bool $stale the caller's evidence that the record is wrong
-     * @return array{Caps,bool} the capabilities, and whether they came from the store
-     * @throws \InvalidArgumentException for input that is not a host
+     * What is known about the host of $input (a host, @user@host or a URL).
+     * A due record is probed again; when only NodeInfo is due, NodeInfo is
+     * checked (conditionally) and a changed software name or version
+     * probes again.
+     *
+     * @throws \InvalidArgumentException input that is not a host
+     * @throws NonPublic                 non-public address (not recorded)
      */
-    public function resolve(string $input, bool $stale = false): array
+    public function resolve(string $input): Server
+    {
+        return $this->resolveHost(Host::normalize($input));
+    }
+
+    /**
+     * The host's features (spec section 13), asked once per probe of the
+     * host: they are kept with the record until it is probed again.
+     *
+     * @throws \InvalidArgumentException|NonPublic
+     */
+    public function features(string $input): Server
     {
         $host = Host::normalize($input);
+        $s = $this->resolveHost($host);
+        if ($s->features !== null) {
+            return $s;
+        }
+        $s = $this->prober->features($s, $this->now());
+        $s->cached = false;
         $rec = $this->store->get($host);
-        $t = ($this->now)();
-        [$probe, $withNI] = $this->policy->due($rec, $t, $stale);
-        if (!$probe) {
-            return [$rec->caps, true];
-        }
-        $c = $this->prober->probe($host, $withNI);
-        if ($c->nonPublic) {
-            return [$c, false]; // never recorded
-        }
-        $next = new Record($c, $t, null, $t);
         if ($rec !== null) {
-            $next->firstSeen = $rec->firstSeen ?? $t;
-            $next->nodeInfoAt = $rec->nodeInfoAt;
+            $rec->server->features = $s->features;
+            $rec->server->info = $s->info;
+            $rec->server->mastodonStage = $s->mastodonStage;
+            $rec->server->mastodonApiVersion = $s->mastodonApiVersion;
+            $this->store->put($rec);
         }
-        $ni = $c->probes[Caps::PROBE_NODEINFO] ?? '';
-        if ($ni !== '' && $ni !== Caps::UNKNOWN) {
-            $next->nodeInfoAt = $t;
-        } elseif ($rec !== null) {
-            $c->software = $rec->caps->software;
-            $c->version = $rec->caps->version;
+        return $s;
+    }
+
+    /**
+     * Reports that the record of the host was wrong (a sign-in on the
+     * recorded method failed, an endpoint answered 404): the next resolve
+     * probes again. An undetermined record is left as it is (a blocked host
+     * is not asked sooner); an unsupported one keeps its interval.
+     */
+    public function invalidate(string $input, string $reason): void
+    {
+        $rec = $this->store->get(Host::normalize($input));
+        if ($rec === null || $rec->server->undetermined()) {
+            return;
         }
+        $rec->invalidated = Json::clip($reason) ?: 'invalidated';
+        $rec->invalidatedAt = $this->now();
+        $this->store->put($rec);
+    }
+
+    private function now(): \DateTimeImmutable
+    {
+        return Time::utc(($this->now)());
+    }
+
+    private function resolveHost(string $host): Server
+    {
+        $rec = $this->store->get($host);
+        $now = $this->now();
+        [$probe, $withNI] = $this->policy->due($rec, $now);
+        if (!$probe && !$withNI) {
+            $s = $rec->server;
+            $s->cached = true;
+            return $s;
+        }
+        if (!$probe) {
+            $next = $rec->copy();
+            if (!$this->prober->refreshNodeInfo($next, $rec, $this->policy, $now)) {
+                $this->store->put($next);
+                return $next->server;
+            }
+            [$rec, $withNI] = [$next, false]; // the software changed: probe again
+        }
+        $next = $this->prober->probeRecord($host, $rec, $withNI, $this->policy, $now);
         $this->store->put($next);
-        return [$c, false];
+        return $next->server;
     }
 }

@@ -11,86 +11,264 @@ namespace Fediprobe;
 final class Prober
 {
     private const BODY_LIMIT = 256 << 10;
+    private const HOME_LIMIT = 64 << 10;
     private const NODEINFO_REL = 'http://nodeinfo.diaspora.software/ns/schema/2.';
 
+    // the run in progress
     private string $host = '';
     private bool $stopped = false;
     private bool $refused = false;
+    private string $lastReason = '';
+    private string $reason = '';
+    private string $redirectTo = '';
+    private \DateTimeImmutable $now;
 
+    /** @var \Closure():\DateTimeImmutable */
+    private \Closure $clock;
+
+    /**
+     * @param Transport $transport e.g. CurlTransport (allowPrivate there lets the probe reach non-public addresses)
+     * @param (callable():\DateTimeImmutable)|null $now the clock
+     */
     public function __construct(
         private readonly Transport $transport,
         private readonly string $userAgent = '',
         private readonly string $scheme = 'https',
+        ?callable $now = null,
     ) {
+        $this->clock = \Closure::fromCallable($now ?? fn () => new \DateTimeImmutable());
+        $this->now = Time::now();
     }
 
-    /** $host must already be normalized (Host::normalize). */
-    public function probe(string $host, bool $nodeInfo = false): Caps
+    /**
+     * Probes $host (already normalized, Host::normalize) and decides API and
+     * sign-in; NodeInfo is read last when $nodeInfo.
+     *
+     * @throws NonPublic the host has no address that may be contacted
+     */
+    public function probe(string $host, bool $nodeInfo = false): Server
+    {
+        return $this->probeRecord($host, null, $nodeInfo, new Policy(), Time::utc(($this->clock)()))->server;
+    }
+
+    /**
+     * Asks $s->host for its features through $s->api (two requests; none for
+     * a host without a known API) and returns a copy of $s with them. For a
+     * Mastodon host it reads /api/v2/instance, which also fills the info's
+     * mastodon_version / api_versions and can raise the stage.
+     *
+     * @throws NonPublic
+     */
+    public function features(Server $s, ?\DateTimeImmutable $now = null): Server
+    {
+        $s = $s->copy();
+        $this->begin($s->host, $now ?? Time::utc(($this->clock)()));
+        $f = new Features(Server::NO, '', Server::NO, $this->now);
+        $emoji = function (string $method, string $path) use ($f): void {
+            $r = $this->request($method, $path, ['body' => $method === 'POST' ? '{}' : null, 'limit' => -1]);
+            if ($r['out'] === Server::UNKNOWN) {
+                $f->customEmoji = Server::UNKNOWN;
+            } elseif ($r['out'] === '' && $r['st'] === 200) {
+                $f->customEmoji = Server::YES;
+                $f->customEmojiEndpoint = "$method $path";
+            }
+        };
+        if ($s->api === Server::API_MISSKEY) {
+            $f->search = Server::UNKNOWN;
+            $emoji('POST', '/api/emojis');
+            if (!$this->stopped) {
+                $r = $this->request('POST', '/api/meta', ['body' => '{}']);
+                $pol = $r['out'] === '' && $r['st'] === 200 ? Json::arr(Json::arr($r['v'])['policies'] ?? null) : null;
+                if (is_bool($pol['canSearchNotes'] ?? null)) {
+                    $f->search = $pol['canSearchNotes'] ? Server::YES : Server::NO;
+                }
+            }
+        } elseif ($s->api === Server::API_MASTODON) {
+            $f->search = Server::UNKNOWN;
+            $emoji('GET', '/api/v1/custom_emojis');
+            if (!$this->stopped) {
+                [$v, $v2] = $this->v2Instance();
+                if ($v === Server::YES) {
+                    $f->search = $v2['search'];
+                    $s->info = self::addV2($s->info, $v2);
+                    if ($v2['apiVersion'] > 0) {
+                        $s->mastodonApiVersion = $v2['apiVersion'];
+                    }
+                    if ($s->mastodonStage === Server::STAGE_V1) {
+                        $s->mastodonStage = Server::STAGE_V2;
+                    } elseif ($s->mastodonStage === Server::STAGE_METADATA && $v2['apiVersion'] > 0) {
+                        $s->mastodonStage = Server::STAGE_API_VERSIONS;
+                    }
+                }
+            }
+        }
+        if ($this->refused) {
+            throw new NonPublic('fediprobe: non-public address: ' . $s->host);
+        }
+        $s->features = $f;
+        return $s;
+    }
+
+    /**
+     * @internal Runs the decision probes (and NodeInfo when $withNI) and builds
+     * the next record from $prev. Resolver's part.
+     * @throws NonPublic
+     */
+    public function probeRecord(string $host, ?Record $prev, bool $withNI, Policy $pol, \DateTimeImmutable $now): Record
+    {
+        $this->begin($host, $now);
+        $s = new Server($host);
+        $s->checkedAt = $this->now;
+        $meta = $v2 = $ia = null;
+        $metaStep = function () use ($s, &$meta): void {
+            $this->step($s, Server::PROBE_OAUTH_META, function () use (&$meta): string {
+                [$v, $meta] = $this->oauthMeta();
+                return $v;
+            });
+        };
+        if ($this->step($s, Server::PROBE_MISSKEY_HTL, fn () => $this->misskeyHTL()) === Server::YES) {
+            if ($this->step($s, Server::PROBE_MIAUTH, fn () => $this->miauth()) !== Server::YES) {
+                $metaStep();
+            }
+        } elseif ($this->step($s, Server::PROBE_MASTODON_HTL, fn () => $this->mastodonHTL()) === Server::YES) {
+            $metaStep();
+            if (($s->probes[Server::PROBE_OAUTH_META] ?? '') !== Server::YES) {
+                $this->step($s, Server::PROBE_V2_INSTANCE, function () use (&$v2): string {
+                    [$v, $v2] = $this->v2Instance();
+                    return $v;
+                });
+            }
+        } else {
+            $this->step($s, Server::PROBE_INDIEAUTH, function () use (&$ia): string {
+                [$v, $ia] = $this->indieAuth();
+                return $v;
+            });
+        }
+        $undetermined = self::decide($s, $meta, $v2, $ia);
+
+        $rec = new Record($s, $this->now);
+        if ($prev !== null) {
+            $rec->firstSeen = $prev->firstSeen ?? $this->now;
+            $rec->nodeInfo = clone $prev->nodeInfo;
+            if ($prev->server->info !== null) {
+                $s->info = $prev->server->info->nodeInfoPart();
+            }
+            if (!$withNI && isset($prev->server->probes[Server::PROBE_NODEINFO])) {
+                $s->probes[Server::PROBE_NODEINFO] = $prev->server->probes[Server::PROBE_NODEINFO];
+            }
+        }
+        if ($v2 !== null) {
+            $s->info = self::addV2($s->info, $v2);
+        }
+        if ($withNI && !$this->stopped) {
+            $this->nodeInfo($rec, $prev, $pol);
+        }
+        if ($this->refused) {
+            throw new NonPublic('fediprobe: non-public address: ' . $host);
+        }
+        $s->redirectTo = $this->redirectTo;
+        $s->status = Server::STATUS_OK;
+        if ($undetermined || ($this->stopped && $s->signIn === [])) {
+            $s->status = Server::STATUS_UNDETERMINED;
+            $s->reason = $this->reason;
+        }
+        if ($s->info !== null && $s->info->isEmpty()) {
+            $s->info = null;
+        }
+        return $rec;
+    }
+
+    /**
+     * @internal Checks NodeInfo only (Resolver's part, when only NodeInfo is
+     * due). Returns whether the software name or version changed.
+     * @throws NonPublic
+     */
+    public function refreshNodeInfo(Record $next, Record $prev, Policy $pol, \DateTimeImmutable $now): bool
+    {
+        $this->begin($next->server->host, $now);
+        $changed = $this->nodeInfo($next, $prev, $pol);
+        if ($this->refused) {
+            throw new NonPublic('fediprobe: non-public address: ' . $next->server->host);
+        }
+        return $changed;
+    }
+
+    /** Picks the API and the sign-in method (spec section 6); whether a missing answer may be a block. */
+    private static function decide(Server $s, ?array $meta, ?array $v2, ?OAuthServer $ia): bool
+    {
+        $p = fn (string $k) => $s->probes[$k] ?? '';
+        if ($p(Server::PROBE_MISSKEY_HTL) === Server::YES) {
+            $s->api = Server::API_MISSKEY;
+            if ($p(Server::PROBE_MIAUTH) === Server::YES) {
+                $s->signIn = [Server::AUTH_MIAUTH];
+            } elseif ($p(Server::PROBE_OAUTH_META) === Server::YES && $meta['pkce']) {
+                $s->signIn = [Server::AUTH_MISSKEY_OAUTH2]; // PKCE is mandatory there
+                $s->oauth = self::metaServer($s->host, $meta, false);
+            } else {
+                return $p(Server::PROBE_MIAUTH) === Server::UNKNOWN || $p(Server::PROBE_OAUTH_META) === Server::UNKNOWN;
+            }
+        } elseif ($p(Server::PROBE_MASTODON_HTL) === Server::YES) {
+            $s->api = Server::API_MASTODON;
+            $s->signIn = [Server::AUTH_MASTODON_OAUTH]; // registration at the first sign-in confirms it
+            if ($p(Server::PROBE_OAUTH_META) === Server::YES) {
+                $s->mastodonStage = Server::STAGE_METADATA;
+                $s->oauth = self::metaServer($s->host, $meta, true);
+            } else {
+                $s->mastodonStage = $p(Server::PROBE_V2_INSTANCE) === Server::YES ? Server::STAGE_V2 : Server::STAGE_V1;
+                $s->oauth = OAuthServer::convention($s->host);
+            }
+            if ($v2 !== null && $v2['apiVersion'] > 0) {
+                $s->mastodonApiVersion = $v2['apiVersion'];
+            }
+        } elseif ($p(Server::PROBE_INDIEAUTH) === Server::YES) {
+            $s->signIn = [Server::AUTH_INDIEAUTH];
+            $s->oauth = $ia;
+        } else {
+            return $p(Server::PROBE_MISSKEY_HTL) === Server::UNKNOWN || $p(Server::PROBE_MASTODON_HTL) === Server::UNKNOWN
+                || $p(Server::PROBE_INDIEAUTH) === Server::UNKNOWN;
+        }
+        return false;
+    }
+
+    private static function metaServer(string $host, array $m, bool $mastodon): OAuthServer
+    {
+        $o = new OAuthServer(OAuthServer::SOURCE_METADATA, $m['auth'], $m['token'], '', $m['scopes'], $m['pkce']);
+        if ($mastodon) {
+            $o->registrationEndpoint = $m['apps'] !== '' ? $m['apps'] : "https://$host/api/v1/apps";
+        }
+        return $o;
+    }
+
+    private static function addV2(?Info $i, array $v2): Info
+    {
+        $i = $i === null ? new Info() : clone $i;
+        $i->mastodonVersion = $v2['version'];
+        $i->apiVersions = $v2['apiVersions'];
+        return $i;
+    }
+
+    private function begin(string $host, \DateTimeImmutable $now): void
     {
         $this->host = $host;
+        $this->now = Time::utc($now);
         $this->stopped = $this->refused = false;
-        $c = new Caps($host);
-        $step = function (string $name, callable $f) use ($c): string {
-            if ($this->stopped) {
-                return '';
-            }
-            return $c->probes[$name] = $f();
-        };
-        $meta = function () use ($step, $c): void {
-            $step(Caps::PROBE_OAUTH_META, function () use ($c): string {
-                [$v, $pkce] = $this->oauthMeta();
-                $c->oauthMetadata = $v === Caps::YES;
-                $c->pkce = $pkce;
-                return $v;
-            });
-        };
-
-        if ($step(Caps::PROBE_MISSKEY_HTL, fn () => $this->misskeyHTL()) === Caps::YES) {
-            if ($step(Caps::PROBE_MIAUTH, fn () => $this->miauth()) !== Caps::YES) {
-                $meta();
-            }
-        } elseif ($step(Caps::PROBE_MASTODON_HTL, fn () => $this->mastodonHTL()) === Caps::YES) {
-            $meta();
-        }
-        if ($nodeInfo) {
-            $step(Caps::PROBE_NODEINFO, function () use ($c): string {
-                [$v, $name, $ver] = $this->nodeInfo();
-                $c->software = $name;
-                $c->version = $ver;
-                return $v;
-            });
-        }
-        self::decide($c);
-        if ($this->refused) {
-            $c->nonPublic = true;
-            $c->undetermined = false;
-        } elseif ($this->stopped && $c->auth === '') {
-            $c->undetermined = true;
-        }
-        return $c;
+        $this->lastReason = $this->reason = $this->redirectTo = '';
     }
 
-    /** Picks the API and the sign-in method from the probe outcomes. */
-    public static function decide(Caps $c): void
+    private function step(Server $s, string $name, callable $f): string
     {
-        $p = $c->probes;
-        if (($p[Caps::PROBE_MISSKEY_HTL] ?? '') === Caps::YES) {
-            $c->api = Caps::API_MISSKEY;
-            if (($p[Caps::PROBE_MIAUTH] ?? '') === Caps::YES) {
-                $c->auth = Caps::AUTH_MIAUTH;
-            } elseif ($c->oauthMetadata && $c->pkce) {
-                $c->auth = Caps::AUTH_MISSKEY_OAUTH2; // PKCE is mandatory there
-            } else {
-                $c->undetermined = ($p[Caps::PROBE_MIAUTH] ?? '') === Caps::UNKNOWN
-                    || ($p[Caps::PROBE_OAUTH_META] ?? '') === Caps::UNKNOWN;
-            }
-        } elseif (($p[Caps::PROBE_MASTODON_HTL] ?? '') === Caps::YES) {
-            $c->api = Caps::API_MASTODON;
-            $c->auth = Caps::AUTH_MASTODON_OAUTH; // registration at the first sign-in confirms it
-        } else {
-            $c->undetermined = ($p[Caps::PROBE_MISSKEY_HTL] ?? '') === Caps::UNKNOWN
-                || ($p[Caps::PROBE_MASTODON_HTL] ?? '') === Caps::UNKNOWN;
+        if ($this->stopped) {
+            return '';
         }
+        $v = $f();
+        if ($this->refused) {
+            return '';
+        }
+        $s->probes[$name] = $v;
+        if ($v === Server::UNKNOWN && $this->reason === '') {
+            $this->reason = $this->lastReason;
+        }
+        return $v;
     }
 
     // ---- probes ----
@@ -102,171 +280,469 @@ final class Prober
         $b[8] = chr((ord($b[8]) & 0x3f) | 0x80);
         $h = bin2hex($b);
         $id = substr($h, 0, 8) . '-' . substr($h, 8, 4) . '-' . substr($h, 12, 4) . '-' . substr($h, 16, 4) . '-' . substr($h, 20);
-        [$st, $v, $out] = $this->request('POST', '/api/miauth/' . $id . '/check', '{}');
-        if ($out !== '') {
-            return $out;
+        $r = $this->request('POST', '/api/miauth/' . $id . '/check', ['body' => '{}']);
+        if ($r['out'] !== '') {
+            return $r['out'];
         }
-        return $st === 200 && $v instanceof \stdClass && is_bool($v->ok ?? null) ? Caps::YES : Caps::NO;
+        return $r['st'] === 200 && $r['v'] instanceof \stdClass && is_bool($r['v']->ok ?? null) ? Server::YES : Server::NO;
     }
 
     private function misskeyHTL(): string
     {
-        [$st, $v, $out] = $this->request('POST', '/api/notes/timeline', '{"limit":1}');
-        if ($out !== '') {
-            return $out;
+        $r = $this->request('POST', '/api/notes/timeline', ['body' => '{"limit":1}']);
+        if ($r['out'] !== '') {
+            return $r['out'];
         }
-        if ($st === 200) {
-            return is_array($v) ? Caps::YES : Caps::NO;
+        if ($r['st'] === 200) {
+            return is_array($r['v']) ? Server::YES : Server::NO;
         }
-        return self::misskeyError($v) ? Caps::YES : Caps::NO;
+        return self::misskeyError($r['v']) ? Server::YES : Server::NO;
     }
 
+    /** A 401 whose text/plain body is Mastodon's error JSON counts too (Mitra). */
     private function mastodonHTL(): string
     {
-        [$st, $v, $out] = $this->request('GET', '/api/v1/timelines/home', null);
-        if ($out !== '') {
-            return $out;
-        }
-        if (in_array($st, [401, 403, 422], true) && self::mastodonError($v)) {
-            return Caps::YES;
-        }
-        return $st === 200 && is_array($v) ? Caps::YES : Caps::NO;
-    }
-
-    /** @return array{string,bool} */
-    private function oauthMeta(): array
-    {
-        [$st, $v, $out] = $this->request('GET', '/.well-known/oauth-authorization-server', null);
-        if ($out !== '') {
-            return [$out, false];
-        }
-        if (
-            $st !== 200 || !$v instanceof \stdClass
-            || !self::nonEmptyString($v->authorization_endpoint ?? null)
-            || !self::nonEmptyString($v->token_endpoint ?? null)
-        ) {
-            return [Caps::NO, false];
-        }
-        $methods = $v->code_challenge_methods_supported ?? [];
-        return [Caps::YES, is_array($methods) && in_array('S256', $methods, true)];
-    }
-
-    /** @return array{string,string,string} */
-    private function nodeInfo(): array
-    {
-        [$st, $v, $out] = $this->request('GET', '/.well-known/nodeinfo', null);
-        if ($out !== '') {
-            return [$out, '', ''];
-        }
-        if ($st !== 200 || !$v instanceof \stdClass || !is_array($v->links ?? null)) {
-            return [Caps::NO, '', ''];
-        }
-        $best = '';
-        $bestRel = '';
-        foreach ($v->links as $l) {
-            $rel = $l instanceof \stdClass && is_string($l->rel ?? null) ? $l->rel : '';
-            $href = $l instanceof \stdClass && is_string($l->href ?? null) ? $l->href : '';
-            if (str_starts_with($rel, self::NODEINFO_REL) && strcmp($rel, $bestRel) > 0) {
-                [$best, $bestRel] = [$href, $rel];
+        $r = $this->request('GET', '/api/v1/timelines/home', []);
+        if ($r['out'] === Server::UNKNOWN && $r['st'] === 401 && self::mediaType($r['ct']) === 'text/plain') {
+            try {
+                if (self::mastodonError(json_decode($r['body'], false, 512, JSON_THROW_ON_ERROR))) {
+                    return Server::YES;
+                }
+            } catch (\JsonException) {
             }
         }
-        $u = $best === '' ? false : parse_url($best);
-        if ($u === false || !isset($u['host'])) {
-            return [Caps::NO, '', ''];
+        if ($r['out'] !== '') {
+            return $r['out'];
+        }
+        if (in_array($r['st'], [401, 403, 422], true) && self::mastodonError($r['v'])) {
+            return Server::YES;
+        }
+        return $r['st'] === 200 && is_array($r['v']) ? Server::YES : Server::NO;
+    }
+
+    /** RFC 8414 metadata; endpoints must be https on the host itself (else other_host). */
+    private function oauthMeta(): array
+    {
+        $r = $this->request('GET', '/.well-known/oauth-authorization-server', []);
+        if ($r['out'] !== '') {
+            return [$r['out'], null];
+        }
+        $v = Json::arr($r['v']);
+        $m = ['auth' => Json::str($v['authorization_endpoint'] ?? null), 'token' => Json::str($v['token_endpoint'] ?? null),
+            'apps' => Json::str($v['app_registration_endpoint'] ?? null), 'scopes' => [], 'pkce' => false];
+        if ($r['st'] !== 200 || $v === null || $m['auth'] === '' || $m['token'] === '') {
+            return [Server::NO, null];
+        }
+        if (!$this->sameHTTPS($m['auth']) || !$this->sameHTTPS($m['token'])) {
+            return [Server::OTHER_HOST, null];
+        }
+        if (!$this->sameHTTPS($m['apps'])) {
+            $m['apps'] = '';
+        }
+        $m['pkce'] = in_array('S256', Json::strs($v['code_challenge_methods_supported'] ?? null), true);
+        $m['scopes'] = Json::strs($v['scopes_supported'] ?? null, Json::ARRAY_LIMIT);
+        return [Server::YES, $m];
+    }
+
+    /** GET /api/v2/instance answers a JSON object. */
+    private function v2Instance(): array
+    {
+        $r = $this->request('GET', '/api/v2/instance', []);
+        if ($r['out'] !== '') {
+            return [$r['out'], null];
+        }
+        if ($r['st'] !== 200 || !$r['v'] instanceof \stdClass) {
+            return [Server::NO, null];
+        }
+        $m = Json::arr($r['v']);
+        $v = ['version' => Json::clip(Json::str($m['version'] ?? null)), 'apiVersion' => 0, 'apiVersions' => [], 'search' => Server::UNKNOWN];
+        $av = Json::arr($m['api_versions'] ?? null);
+        if ($av !== null) {
+            ksort($av, SORT_STRING);
+            foreach ($av as $k => $n) {
+                if (count($v['apiVersions']) >= Json::ARRAY_LIMIT) {
+                    break;
+                }
+                if (($n = Json::int($n)) !== null) {
+                    $v['apiVersions'][Json::clip((string) $k)] = $n;
+                }
+            }
+            if (($n = Json::int($av['mastodon'] ?? null)) !== null && $n > 0) {
+                $v['apiVersion'] = $n;
+            }
+        }
+        $search = Json::arr(Json::arr($m['configuration'] ?? null)['search'] ?? null);
+        if (is_bool($search['enabled'] ?? null)) {
+            $v['search'] = $search['enabled'] ? Server::YES : Server::NO;
+        }
+        return [Server::YES, $v];
+    }
+
+    /** IndieAuth (spec section 11): the home page's head, Link headers first. */
+    private function indieAuth(): array
+    {
+        $r = $this->request('GET', '/', ['accept' => 'text/html, application/xhtml+xml', 'limit' => self::HOME_LIMIT, 'raw' => true]);
+        if ($r['out'] !== '') {
+            return [$r['out'], null];
+        }
+        if ($r['st'] === 401 || $r['st'] === 403) {
+            $this->lastReason = Server::REASON_BLOCKED;
+            return [Server::UNKNOWN, null];
+        }
+        if ($r['st'] < 200 || $r['st'] >= 300) {
+            return [Server::NO, null];
+        }
+        $rels = [];
+        $add = function (string $rel, string $href) use (&$rels): void {
+            foreach (preg_split('/\s+/', strtolower($rel), -1, PREG_SPLIT_NO_EMPTY) as $x) {
+                if (!isset($rels[$x]) && $href !== '') {
+                    $rels[$x] = $this->absolute($href);
+                }
+            }
+        };
+        foreach ($r['hdr']['link'] ?? [] as $h) {
+            preg_match_all('/<([^>]*)>((?:\s*;\s*[^;,]*)*)/', $h, $ms, PREG_SET_ORDER);
+            foreach ($ms as $m) {
+                if (preg_match('/(?:^|;)\s*rel\s*=\s*(?:"([^"]*)"|([^\s;,]+))/i', $m[2], $p)) {
+                    $add(($p[1] ?? '') . ($p[2] ?? ''), trim($m[1]));
+                }
+            }
+        }
+        $mt = self::mediaType($r['ct']);
+        if ($mt === 'text/html' || $mt === 'application/xhtml+xml') {
+            preg_match_all('/<link\b[^>]*>/is', $r['body'], $tags);
+            foreach ($tags[0] as $tag) {
+                $rel = $href = '';
+                preg_match_all('/([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s"\'=<>`]+))/s', substr($tag, 5), $as, PREG_SET_ORDER);
+                foreach ($as as $a) {
+                    $v = html_entity_decode(($a[2] ?? '') . ($a[3] ?? '') . ($a[4] ?? ''), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+                    match (strtolower($a[1])) {
+                        'rel' => $rel = $v,
+                        'href' => $href = trim($v),
+                        default => null,
+                    };
+                }
+                $add($rel, $href);
+            }
+        }
+        $otherMeta = false;
+        if (($m = $rels['indieauth-metadata'] ?? '') !== '') {
+            if ($this->sameHTTPS($m)) {
+                return $this->indieAuthMeta($m);
+            }
+            $otherMeta = true; // fall back to the rels
+        }
+        $a = $rels['authorization_endpoint'] ?? '';
+        $t = $rels['token_endpoint'] ?? '';
+        if ($a === '' || $t === '') {
+            return [$otherMeta ? Server::OTHER_HOST : Server::NO, null];
+        }
+        if (!$this->sameHTTPS($a) || !$this->sameHTTPS($t)) {
+            return [Server::OTHER_HOST, null];
+        }
+        return [Server::YES, new OAuthServer(OAuthServer::SOURCE_LINK, $a, $t)];
+    }
+
+    private function indieAuthMeta(string $url): array
+    {
+        $u = parse_url($url);
+        $path = ($u['path'] ?? '') === '' ? '/' : $u['path'];
+        if (isset($u['query'])) {
+            $path .= '?' . $u['query'];
+        }
+        $r = $this->request('GET', $path, []);
+        if ($r['out'] !== '') {
+            return [$r['out'], null];
+        }
+        $v = Json::arr($r['v']);
+        $a = Json::str($v['authorization_endpoint'] ?? null);
+        $t = Json::str($v['token_endpoint'] ?? null);
+        if ($r['st'] !== 200 || $a === '' || $t === '') {
+            return [Server::NO, null];
+        }
+        if (!$this->sameHTTPS($a) || !$this->sameHTTPS($t)) {
+            return [Server::OTHER_HOST, null];
+        }
+        return [Server::YES, new OAuthServer(OAuthServer::SOURCE_METADATA, $a, $t, '',
+            Json::strs($v['scopes_supported'] ?? null, Json::ARRAY_LIMIT),
+            in_array('S256', Json::strs($v['code_challenge_methods_supported'] ?? null), true))];
+    }
+
+    /** Resolves $href against https://host/. */
+    private function absolute(string $href): string
+    {
+        $base = 'https://' . $this->host;
+        return match (true) {
+            (bool) preg_match('#^[a-zA-Z][a-zA-Z0-9+.-]*:#', $href) => $href,
+            str_starts_with($href, '//') => 'https:' . $href,
+            str_starts_with($href, '/') => $base . $href,
+            default => $base . '/' . $href,
+        };
+    }
+
+    /** An https URL on the probed host. */
+    private function sameHTTPS(string $url): bool
+    {
+        $u = $url === '' ? false : parse_url($url);
+        if ($u === false || strtolower($u['scheme'] ?? '') !== 'https' || !isset($u['host'])) {
+            return false;
         }
         $h = $u['host'] . (isset($u['port']) ? ':' . $u['port'] : '');
-        if (strcasecmp($h, $this->host) !== 0) {
-            return [Caps::NO, '', '']; // only the host itself is fetched
-        }
-        $path = ($u['path'] ?? '') . (isset($u['query']) ? '?' . $u['query'] : '');
-        if ($path === '' || $path[0] !== '/') {
-            return [Caps::NO, '', ''];
-        }
-        [$st, $v, $out] = $this->request('GET', $path, null);
-        if ($out !== '') {
-            return [$out, '', ''];
-        }
-        $sw = $v instanceof \stdClass ? ($v->software ?? null) : null;
-        $name = $sw instanceof \stdClass && is_string($sw->name ?? null) ? $sw->name : '';
-        $ver = $sw instanceof \stdClass && is_string($sw->version ?? null) ? $sw->version : '';
-        if ($st !== 200 || $name === '') {
-            return [Caps::NO, '', ''];
-        }
-        return [Caps::YES, mb_substr($name, 0, 100), mb_substr($ver, 0, 100)];
+        return strcasecmp($h, $this->host) === 0;
     }
 
     /**
-     * Sends one request (SPEC.md section 3). $out is '' when a JSON body came
-     * back with a status worth reading (then $value is the decoded body);
-     * otherwise it is the outcome itself.
-     *
-     * @return array{int,mixed,string}
+     * NodeInfo (spec sections 4 and 14) into $rec, conditionally when $prev
+     * left validators. Returns whether the software name or version changed.
      */
-    private function request(string $method, string $path, ?string $jsonBody): array
+    private function nodeInfo(Record $rec, ?Record $prev, Policy $pol): bool
     {
-        $headers = ['Accept' => 'application/json'];
-        if ($jsonBody !== null) {
+        $s = $rec->server;
+        $c = $rec->nodeInfo;
+        $set = function (string $v) use ($s): void {
+            $s->probes[Server::PROBE_NODEINFO] = $v;
+            if ($v === Server::UNKNOWN && $this->reason === '') {
+                $this->reason = $this->lastReason;
+            }
+        };
+        $backoff = function () use ($c, $set, $pol): bool {
+            $c->wellKnown['expires_at'] = Time::addSeconds($this->now, $pol->undetermined);
+            $c->document['expires_at'] = Time::addSeconds($this->now, $pol->undetermined);
+            $set(Server::UNKNOWN);
+            return false;
+        };
+        $clear = function (string $out) use ($s, $set, $prev, $rec): bool {
+            $i = new Info();
+            $i->nodeInfoCheckedAt = $this->now;
+            if ($s->info !== null) {
+                $i->mastodonVersion = $s->info->mastodonVersion;
+                $i->apiVersions = $s->info->apiVersions;
+            }
+            $s->info = $i;
+            $set($out);
+            return self::changed($prev, $rec);
+        };
+        $validators = fn (array $r, int $ttl, bool $keep): array => [
+            'etag' => $keep ? Json::clip($r['h']('etag')) : '', 'last_modified' => $keep ? Json::clip($r['h']('last-modified')) : '',
+            'checked_at' => $this->now, 'expires_at' => Time::addSeconds($this->now, $ttl)];
+
+        if ($c->href === '' || Time::reached($this->now, $c->wellKnown['expires_at'])) {
+            $cond = NodeInfoCache::conditional($c->wellKnown);
+            $r = $this->request('GET', '/.well-known/nodeinfo', ['headers' => $cond]);
+            if ($this->refused) {
+                return false;
+            }
+            if ($r['st'] === 304 && $c->href !== '' && $cond !== []) {
+                $c->wellKnown['checked_at'] = $this->now;
+                $c->wellKnown['expires_at'] = Time::addSeconds($this->now, $pol->wellKnownTTL($r['h']('cache-control')));
+            } elseif ($r['out'] === Server::UNKNOWN) {
+                return $backoff();
+            } else {
+                [$href, $out] = $this->nodeInfoHref($r);
+                $c->wellKnown = $validators($r, $pol->wellKnownTTL($r['h']('cache-control')), $href !== '');
+                if ($href !== $c->href) {
+                    $c->document = NodeInfoCache::EMPTY;
+                }
+                $c->href = $href;
+                if ($href === '') {
+                    return $clear($out);
+                }
+            }
+        }
+        $cond = NodeInfoCache::conditional($c->document);
+        $r = $this->request('GET', $c->href, ['headers' => $cond]);
+        if ($this->refused) {
+            return false;
+        }
+        if ($r['st'] === 304 && $cond !== [] && $s->info?->software !== null) {
+            $c->document['checked_at'] = $this->now;
+            $c->document['expires_at'] = Time::addSeconds($this->now, $pol->documentTTL($r['h']('cache-control')));
+            $s->info->nodeInfoCheckedAt = $this->now;
+            $set(Server::YES);
+            return false;
+        }
+        if ($r['out'] === Server::UNKNOWN) {
+            return $backoff();
+        }
+        $info = $r['out'] === '' && $r['st'] === 200 ? Info::fromNodeInfo($r['v']) : null;
+        $c->document = $validators($r, $pol->documentTTL($r['h']('cache-control')), $info !== null);
+        if ($info === null) {
+            return $clear(Server::NO);
+        }
+        $info->nodeInfoCheckedAt = $this->now;
+        if ($s->info !== null) {
+            $info->mastodonVersion = $s->info->mastodonVersion;
+            $info->apiVersions = $s->info->apiVersions;
+        }
+        $s->info = $info;
+        $set(Server::YES);
+        return self::changed($prev, $rec);
+    }
+
+    private static function changed(?Record $prev, Record $rec): bool
+    {
+        $pi = $prev?->server->info;
+        if ($pi === null || $pi->nodeInfoCheckedAt === null) {
+            return false;
+        }
+        $ri = $rec->server->info;
+        return [$pi->software['name'] ?? '', $pi->software['version'] ?? ''] !== [$ri?->software['name'] ?? '', $ri?->software['version'] ?? ''];
+    }
+
+    /** The newest 2.x document's path on the host, or '' with the outcome. */
+    private function nodeInfoHref(array $r): array
+    {
+        $v = Json::arr($r['v']);
+        if ($r['out'] !== '' || $r['st'] !== 200 || $v === null || !is_array($v['links'] ?? null)) {
+            return ['', Server::NO];
+        }
+        $best = '';
+        $bestRel = '';
+        foreach ($v['links'] as $l) {
+            $l = Json::arr($l);
+            $rel = Json::str($l['rel'] ?? null);
+            if (str_starts_with($rel, self::NODEINFO_REL) && strcmp($rel, $bestRel) > 0) {
+                [$best, $bestRel] = [Json::str($l['href'] ?? null), $rel];
+            }
+        }
+        $u = $best === '' ? false : parse_url($best);
+        if ($u === false) {
+            return ['', Server::NO];
+        }
+        $h = ($u['host'] ?? '') . (isset($u['port']) ? ':' . $u['port'] : '');
+        if (strcasecmp($h, $this->host) !== 0) {
+            return ['', Server::OTHER_HOST]; // only the host itself is asked
+        }
+        $path = $u['path'] ?? '';
+        if ($path === '' || $path[0] !== '/') {
+            return ['', Server::NO];
+        }
+        return [$path . (isset($u['query']) ? '?' . $u['query'] : ''), ''];
+    }
+
+    /**
+     * Sends one request and classifies the answer (SPEC.md section 3).
+     * 'out' is '' when the answer is to be read (then 'v' is the decoded
+     * JSON, or nothing with 'raw' / limit -1); otherwise it is the outcome.
+     *
+     * @param array{body?:?string,accept?:string,limit?:int,raw?:bool,headers?:array<string,string>} $o
+     * @return array{st:int,v:mixed,out:string,body:string,ct:string,hdr:array<string,list<string>>,h:\Closure(string):string}
+     */
+    private function request(string $method, string $path, array $o): array
+    {
+        $headers = ['Accept' => $o['accept'] ?? 'application/json'];
+        $body = $o['body'] ?? null;
+        if ($body !== null) {
             $headers['Content-Type'] = 'application/json';
         }
         if ($this->userAgent !== '') {
             $headers['User-Agent'] = $this->userAgent;
         }
+        $headers += $o['headers'] ?? [];
+        $res = ['st' => 0, 'v' => null, 'out' => '', 'body' => '', 'ct' => '', 'hdr' => []];
         try {
-            $r = $this->transport->send($method, $this->scheme . '://' . $this->host . $path, $jsonBody, $headers);
-        } catch (BlockedAddress) {
+            $r = $this->transport->send($method, $this->scheme . '://' . $this->host . $path, $body, $headers);
+        } catch (NonPublic) {
             $this->stopped = $this->refused = true;
-            return [0, null, Caps::REFUSED];
+            return self::withH($res, Server::UNKNOWN);
         } catch (NetworkError) {
-            $this->stopped = true;
-            return [0, null, Caps::UNKNOWN];
+            return $this->stop(Server::REASON_NETWORK, $res);
         }
-        $st = $r->status;
+        $limit = $o['limit'] ?? 0;
+        $res['st'] = $st = $r->status;
+        $res['body'] = $limit < 0 ? '' : substr($r->body, 0, $limit === 0 ? self::BODY_LIMIT : $limit);
+        $res['ct'] = $r->contentType;
+        $res['hdr'] = $r->headers;
         if (in_array($st, [404, 405, 410, 501], true)) {
-            return [$st, null, Caps::NO];
+            return self::withH($res, Server::NO);
         }
-        if ($st === 429 || $st >= 500) {
-            $this->stopped = true;
-            return [$st, null, Caps::UNKNOWN];
+        if ($st === 429) {
+            return $this->stop(Server::REASON_RATE_LIMITED, $res);
+        }
+        if ($st >= 500) {
+            return $this->stop(Server::REASON_SERVER_ERROR, $res);
         }
         if ($st >= 300 && $st < 400) {
-            return [$st, null, Caps::NO]; // redirects are not followed
+            $this->noteRedirect($r->header('location'));
+            return self::withH($res, Server::NO); // redirects are not followed
         }
-        $body = substr($r->body, 0, self::BODY_LIMIT);
-        $value = null;
+        if (!empty($o['raw'])) {
+            return self::withH($res, '');
+        }
         $ok = self::isJSON($r->contentType);
-        if ($ok) {
+        if ($ok && $limit >= 0) {
             try {
-                $value = json_decode($body, false, 512, JSON_THROW_ON_ERROR);
+                $res['v'] = json_decode($res['body'], false, 512, JSON_THROW_ON_ERROR);
             } catch (\JsonException) {
                 $ok = false;
             }
         }
         if (!$ok) {
             // a WAF or challenge page in front, or an SPA's 200 HTML for any path
-            return [$st, null, $st === 401 || $st === 403 ? Caps::UNKNOWN : Caps::NO];
+            if ($st === 401 || $st === 403) {
+                $this->lastReason = Server::REASON_BLOCKED;
+                return self::withH($res, Server::UNKNOWN);
+            }
+            return self::withH($res, Server::NO);
         }
-        return [$st, $value, ''];
+        return self::withH($res, '');
+    }
+
+    private function stop(string $reason, array $res): array
+    {
+        $this->stopped = true;
+        $this->lastReason = $reason;
+        return self::withH($res, Server::UNKNOWN);
+    }
+
+    private static function withH(array $res, string $out): array
+    {
+        $res['out'] = $out;
+        $hdr = $res['hdr'];
+        $res['h'] = fn (string $n): string => $hdr[$n][0] ?? '';
+        return $res;
+    }
+
+    /** Records the first Location that points to another host. */
+    private function noteRedirect(string $loc): void
+    {
+        if ($this->redirectTo !== '' || $loc === '') {
+            return;
+        }
+        $u = parse_url($loc);
+        $scheme = strtolower($u['scheme'] ?? '');
+        if ($u === false || !isset($u['host']) || ($scheme !== 'https' && $scheme !== 'http')) {
+            return;
+        }
+        $h = strtolower($u['host']);
+        $port = $u['port'] ?? null;
+        if ($port !== null && !(($scheme === 'https' && $port === 443) || ($scheme === 'http' && $port === 80))) {
+            $h .= ':' . $port;
+        }
+        if ($h !== $this->host) {
+            $this->redirectTo = $h;
+        }
+    }
+
+    private static function mediaType(string $ct): string
+    {
+        return strtolower(trim(explode(';', $ct, 2)[0]));
     }
 
     private static function isJSON(string $ct): bool
     {
-        $mt = strtolower(trim(explode(';', $ct, 2)[0]));
+        $mt = self::mediaType($ct);
         return $mt === 'application/json' || (str_ends_with($mt, '+json') && str_contains($mt, '/'));
     }
 
     private static function misskeyError(mixed $v): bool
     {
         $e = $v instanceof \stdClass ? ($v->error ?? null) : null;
-        return $e instanceof \stdClass && self::nonEmptyString($e->code ?? null);
+        return $e instanceof \stdClass && is_string($e->code ?? null) && $e->code !== '';
     }
 
     private static function mastodonError(mixed $v): bool
     {
-        return $v instanceof \stdClass && self::nonEmptyString($v->error ?? null);
-    }
-
-    private static function nonEmptyString(mixed $v): bool
-    {
-        return is_string($v) && $v !== '';
+        return $v instanceof \stdClass && is_string($v->error ?? null) && $v->error !== '';
     }
 }

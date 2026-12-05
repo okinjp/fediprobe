@@ -1,0 +1,126 @@
+{
+  "schema": 1,
+  "hosts": {
+    "apex.example": {
+      "host": "apex.example",
+      "status": "undetermined",
+      "reason": "rate_limited",
+      "redirect_to": "www.apex.example",
+      "probes": {
+        "mastodon_htl": "unknown",
+        "misskey_htl": "no"
+      },
+      "checked_at": "2026-12-06T00:00:00Z",
+      "first_seen": "2026-12-06T00:00:00Z"
+    },
+    "mastodon.example": {
+      "host": "mastodon.example",
+      "status": "ok",
+      "api": "mastodon",
+      "mastodon_stage": "api_versions",
+      "mastodon_api_version": 6,
+      "sign_in": [
+        "mastodon-oauth"
+      ],
+      "oauth": {
+        "source": "metadata",
+        "authorization_endpoint": "https://mastodon.example/oauth/authorize",
+        "token_endpoint": "https://mastodon.example/oauth/token",
+        "registration_endpoint": "https://mastodon.example/api/v1/apps",
+        "scopes": [
+          "read",
+          "write"
+        ],
+        "pkce_s256": true
+      },
+      "info": {
+        "software": {
+          "name": "mastodon",
+          "version": "4.5.0",
+          "repository": "https://github.com/mastodon/mastodon",
+          "homepage": "https://joinmastodon.org"
+        },
+        "protocols": [
+          "activitypub"
+        ],
+        "open_registrations": false,
+        "usage": {
+          "users": {
+            "total": 1200,
+            "activeMonth": 300
+          },
+          "localPosts": 45000
+        },
+        "metadata": {
+          "nodeName": "日本語の <b>サーバー</b> & co",
+          "nodeDescription": "https://mastodon.example/about",
+          "staff": [],
+          "features": {
+            "a": true,
+            "b": null,
+            "n": 1.5
+          }
+        },
+        "mastodon_version": "4.5.0",
+        "api_versions": {
+          "mastodon": 6
+        },
+        "nodeinfo_checked_at": "2026-12-06T00:00:00Z"
+      },
+      "features": {
+        "custom_emoji": "yes",
+        "custom_emoji_endpoint": "GET /api/v1/custom_emojis",
+        "search": "yes",
+        "checked_at": "2026-12-06T00:05:00Z"
+      },
+      "probes": {
+        "mastodon_htl": "yes",
+        "misskey_htl": "no",
+        "nodeinfo": "yes",
+        "oauth_metadata": "yes"
+      },
+      "checked_at": "2026-12-06T00:00:00Z",
+      "first_seen": "2026-11-01T00:00:00Z",
+      "invalidated": "token endpoint 404",
+      "invalidated_at": "2026-12-06T01:00:00Z",
+      "nodeinfo_cache": {
+        "well_known": {
+          "etag": "\"wk1\"",
+          "checked_at": "2026-12-06T00:00:00Z",
+          "expires_at": "2026-12-13T00:00:00Z"
+        },
+        "href": "/nodeinfo/2.0",
+        "document": {
+          "etag": "W/\"doc1\"",
+          "last_modified": "Sat, 05 Dec 2026 12:00:00 GMT",
+          "checked_at": "2026-12-06T00:00:00Z",
+          "expires_at": "2026-12-07T00:00:00Z"
+        }
+      }
+    },
+    "misskey.example": {
+      "host": "misskey.example",
+      "status": "ok",
+      "api": "misskey",
+      "sign_in": [
+        "miauth"
+      ],
+      "info": {
+        "nodeinfo_checked_at": "2026-12-06T00:00:00Z"
+      },
+      "probes": {
+        "miauth": "yes",
+        "misskey_htl": "yes",
+        "nodeinfo": "other_host"
+      },
+      "checked_at": "2026-12-06T00:00:00Z",
+      "first_seen": "2026-12-06T00:00:00Z",
+      "nodeinfo_cache": {
+        "well_known": {
+          "checked_at": "2026-12-06T00:00:00Z",
+          "expires_at": "2026-12-13T00:00:00Z"
+        }
+      }
+    }
+  }
+}

@@ -11,17 +11,17 @@ final class MemoryStore implements Store
 
     public function get(string $host): ?Record
     {
-        return isset($this->m[$host]) ? clone $this->m[$host] : null;
+        return isset($this->m[$host]) ? $this->m[$host]->copy() : null;
     }
 
     public function put(Record $rec): void
     {
-        $this->m[$rec->caps->host] = clone $rec;
+        $this->m[$rec->server->host] = $rec->copy();
     }
 
     public function list(): array
     {
         ksort($this->m, SORT_STRING);
-        return array_values($this->m);
+        return array_map(fn (Record $r) => $r->copy(), array_values($this->m));
     }
 }

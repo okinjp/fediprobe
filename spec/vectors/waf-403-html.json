@@ -13,15 +13,20 @@
     "oauth_metadata": false,
     "pkce_s256": false,
     "undetermined": true,
+    "reason": "blocked",
+    "mastodon_stage": "",
+    "redirect_to": "",
     "software": "",
     "version": "",
     "probes": {
       "misskey_htl": "unknown",
-      "mastodon_htl": "unknown"
+      "mastodon_htl": "unknown",
+      "indieauth": "unknown"
     },
     "requests": [
       "POST /api/notes/timeline",
-      "GET /api/v1/timelines/home"
+      "GET /api/v1/timelines/home",
+      "GET /"
     ]
   }
 }
