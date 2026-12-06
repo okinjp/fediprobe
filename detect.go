@@ -526,8 +526,12 @@ func mastodonSecondary(host string, pr map[string]string, meta *oauthMeta, v2 *v
 
 // addSecondary probes the Mastodon side of a recorded Misskey host with a
 // sign-in (Resolver.AlsoMastodon, spec section 8), without probing the
-// Misskey side again. Metadata the Misskey side read (misskey-oauth2) is
-// taken from the record, with the convention registration endpoint.
+// Misskey side again. The OAuth metadata is read again when the Mastodon
+// timeline answers, also for a misskey-oauth2 record: the record's oauth
+// does not keep the metadata's app_registration_endpoint. A misskey-oauth2
+// record keeps its oauth_metadata outcome when the metadata is not read
+// (the Mastodon timeline did not answer); an earlier Mastodon side's own
+// outcome (a MiAuth record) is dropped.
 func (p *Prober) addSecondary(ctx context.Context, rec *Record) error {
 	r := p.newRun(ctx, rec.Host)
 	r.secondary = true
@@ -536,19 +540,19 @@ func (p *Prober) addSecondary(ctx context.Context, rec *Record) error {
 		pr = map[string]string{}
 		rec.Probes = pr
 	}
+	prevMeta, hadMeta := pr[ProbeOAuthMeta]
+	keepMeta := hadMeta && rec.Preferred() == AuthMisskeyOAuth2
 	delete(pr, ProbeMastodonHTL)
 	delete(pr, ProbeV2Instance)
+	delete(pr, ProbeOAuthMeta)
 	var meta *oauthMeta
-	if pr[ProbeOAuthMeta] == Yes && rec.Preferred() == AuthMisskeyOAuth2 && rec.OAuth != nil {
-		o := rec.OAuth
-		meta = &oauthMeta{auth: o.AuthorizationEndpoint, token: o.TokenEndpoint, scopes: o.Scopes, pkce: o.PKCES256}
-	} else {
-		delete(pr, ProbeOAuthMeta) // the Mastodon side's own, from an earlier try
-	}
 	var v2 *v2Instance
 	r.mastodonSide(pr, &meta, &v2)
 	if r.refused {
 		return ErrNonPublic
+	}
+	if _, read := pr[ProbeOAuthMeta]; !read && keepMeta {
+		pr[ProbeOAuthMeta] = prevMeta
 	}
 	rec.Secondary = nil
 	if pr[ProbeMastodonHTL] == Yes && !r.stopped {

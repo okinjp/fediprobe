@@ -158,7 +158,7 @@ func (r *Resolver) Invalidate(ctx context.Context, input, reason string) error
 
 - `Resolve` は入力を `NormalizeHost` で正規化し、記録が新しければ問い合わせずに返す(`Cached: true`)。期限が来ていれば probe し直し、NodeInfo だけ期限なら NodeInfo だけを条件付きで確かめる(SPEC 8 節)。エラーは入力の誤り、`ErrNonPublic`、Store のエラー
 - `Features` は `Resolve` してから、記録に features が無いときだけ問い合わせて記録する。次の再 probe まで保持する。ただし `CustomEmoji` か `Search` が `Unknown` なら、`Features.CheckedAt` から `Policy.Undetermined`(既定 1 時間)で期限切れとし、次の `Features` で問い合わせ直す(`Policy.FeaturesDue`)。期限は保存せず features の値と `checked_at` から決める
-- `AlsoMastodon` のとき、Mastodon 側を確かめていない Misskey の記録(サインイン方式あり)は、期限内でも次の `Resolve` で Mastodon 側だけを probe して `Secondary` を足す(Misskey 側はやり直さない。`Record.SecondaryCheckedAt` に時刻)。Mastodon 側が打ち切りだった記録は 1 時間後に問い合わせ直す(`Policy.SecondaryDue`)。`AlsoMastodon` なしでは記録をそのまま返す
+- `AlsoMastodon` のとき、Mastodon 側を確かめていない Misskey の記録(サインイン方式あり)は、期限内でも次の `Resolve` で Mastodon 側だけを probe して `Secondary` を足す(Misskey 側はやり直さない。`Record.SecondaryCheckedAt` に時刻)。Mastodon timeline が答えれば OAuth メタデータを 1 回取り直して `Secondary.OAuth`(メタデータの `app_registration_endpoint` の登録先を含む)を作る。misskey-oauth2 の記録でも記録の `OAuth` からは組み立てない(主の `OAuth` と判定は変えない)。取り直しが 429・5xx・接続エラーなら `Secondary` を付けず(`Probes` の `oauth_metadata` は `unknown`)、メタデータが無ければ(404 など)Mastodon 側の通常の規則(`/api/v2/instance`、段階 `v2` / `v1`、慣例パス)。初回の probe の中で続けて Mastodon 側を調べるときは、その probe で取ったメタデータを使い回す。Mastodon 側が打ち切りだった記録は 1 時間後に問い合わせ直す(`Policy.SecondaryDue`)。`AlsoMastodon` なしでは記録をそのまま返す
 - `Invalidate` は「記録どおりにやったら失敗した」の報告。サインイン方式が決まった記録は次の `Resolve` で probe し直す。`undetermined` の記録には効かず、未対応の記録は間隔が変わらない
 - 同じホストへの同時の `Resolve` / `Features` は 1 回にまとめる。非公開アドレスの許可は `Prober.AllowPrivate` で行う
 

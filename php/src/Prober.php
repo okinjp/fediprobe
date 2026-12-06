@@ -284,9 +284,8 @@ final class Prober
     /**
      * @internal Probes the Mastodon side of a recorded Misskey host with a
      * sign-in into $rec (Resolver's alsoMastodon, spec section 8), without
-     * probing the Misskey side again. Metadata the Misskey side read
-     * (misskey-oauth2) is taken from the record, with the convention
-     * registration endpoint.
+     * probing the Misskey side again. The OAuth metadata is read again when
+     * the Mastodon timeline answers, also for a misskey-oauth2 record.
      * @throws NonPublic
      */
     public function addSecondary(Record $rec, \DateTimeImmutable $now): void
@@ -294,17 +293,20 @@ final class Prober
         $s = $rec->server;
         $this->begin($s->host, $now);
         $this->secondary = true;
-        unset($s->probes[Server::PROBE_MASTODON_HTL], $s->probes[Server::PROBE_V2_INSTANCE]);
+        // The metadata is read again when the Mastodon timeline answers, also
+        // for a misskey-oauth2 record (its oauth does not keep the
+        // app_registration_endpoint). Not read, a misskey-oauth2 record keeps
+        // its oauth_metadata; a MiAuth record's (the Mastodon side's own) goes.
+        $prevMeta = $s->probes[Server::PROBE_OAUTH_META] ?? null;
+        $keepMeta = $prevMeta !== null && $s->preferred() === Server::AUTH_MISSKEY_OAUTH2;
+        unset($s->probes[Server::PROBE_MASTODON_HTL], $s->probes[Server::PROBE_V2_INSTANCE], $s->probes[Server::PROBE_OAUTH_META]);
         $meta = $v2 = null;
-        if (($s->probes[Server::PROBE_OAUTH_META] ?? '') === Server::YES && $s->preferred() === Server::AUTH_MISSKEY_OAUTH2 && $s->oauth !== null) {
-            $o = $s->oauth;
-            $meta = ['auth' => $o->authorizationEndpoint, 'token' => $o->tokenEndpoint, 'apps' => '', 'scopes' => $o->scopes, 'pkce' => $o->pkceS256];
-        } else {
-            unset($s->probes[Server::PROBE_OAUTH_META]); // the Mastodon side's own, from an earlier try
-        }
         $this->mastodonSide($s, $meta, $v2);
         if ($this->refused) {
             throw new NonPublic('fediprobe: non-public address: ' . $s->host);
+        }
+        if (!isset($s->probes[Server::PROBE_OAUTH_META]) && $keepMeta) {
+            $s->probes[Server::PROBE_OAUTH_META] = $prevMeta;
         }
         $s->secondary = null;
         if (($s->probes[Server::PROBE_MASTODON_HTL] ?? '') === Server::YES && !$this->stopped) {

@@ -155,7 +155,7 @@ Misskey も Mastodon も `yes` でないときだけ試す第 3 の系統。Mast
 4. どちらの HTL も `yes` でなければ `indieauth`(`GET /`、メタデータがあればもう 1 本。別ホストのこともある)
 5. 呼び出し側が求めたときだけ(Resolver では 8 節の期限が来たとき)、最後に `nodeinfo`。それまでに打ち切っていたら送らない(副の側の打ち切りも含む)
 
-**Mastodon 側**(2 から進むとき): `mastodon_htl`。`yes` なら、Misskey 側で `oauth_metadata` を取っていればその結果を使い回し(送り直さない)、取っていなければ取る。それが `yes` でなければ `v2_instance`。
+**Mastodon 側**(2 から進むとき): `mastodon_htl`。`yes` なら、同じ probe の中で Misskey 側が `oauth_metadata` を取っていればその結果を使い回し(送り直さない)、取っていなければ取る。それが `yes` でなければ `v2_instance`。保存済みの記録に後から Mastodon 側だけを足すとき(8 節)は、Misskey 側が以前に取ったメタデータは使い回さず、`mastodon_htl=yes` なら取り直す。
 
 | 結果 | リクエスト |
 |---|---|
@@ -163,7 +163,8 @@ Misskey も Mastodon も `yes` でないときだけ試す第 3 の系統。Mast
 | Misskey API、MiAuth なし、S256 付きのメタデータ | 上 + OAuth メタデータの 3 本 |
 | Misskey API、サインイン方式なし | 上 + Mastodon timeline の 4 本(未対応か、Mastodon timeline が `yes` なら Mastodon で判定。メタデータが無ければ + `/api/v2/instance` の 5 本) |
 | `also_mastodon`、Misskey API + MiAuth | timeline、miauth、Mastodon timeline の 3 本。`yes` なら + OAuth メタデータの 4 本、メタデータが無ければ + `/api/v2/instance` の 5 本 |
-| `also_mastodon`、Misskey API + OAuth2 | timeline、miauth、メタデータ、Mastodon timeline の 4 本(メタデータは使い回す) |
+| `also_mastodon`、Misskey API + OAuth2 | timeline、miauth、メタデータ、Mastodon timeline の 4 本(同じ probe で取ったメタデータは使い回す) |
+| 保存済みの Misskey の記録に Mastodon 側だけ足す(8 節) | Mastodon timeline の 1 本。`yes` なら + OAuth メタデータ(misskey-oauth2 の記録でも取り直す)の 2 本、メタデータが無ければ + `/api/v2/instance` の 3 本 |
 | Mastodon API、メタデータあり | Misskey timeline(404)、Mastodon timeline、OAuth メタデータの 3 本 |
 | Mastodon API、メタデータなし | 上 + `/api/v2/instance` の 4 本 |
 | IndieAuth / どちらでもない | timeline 2 本、ホームページ(+ IndieAuth メタデータ。別ホストのこともある) |
@@ -270,7 +271,9 @@ Mastodon のアプリ登録(`POST /api/v1/apps`)は probe しない。最初の�
 - `also_mastodon` の Resolver では、判定の期限が来ていなくても、次の記録には Mastodon 側だけを probe して `secondary` を足す(Misskey 側はやり直さず、`checked_at` も変えない。足した時刻を `secondary_checked_at` に記録する。Go: `Policy.SecondaryDue`、PHP: `Policy::secondaryDue`)
   - `api=misskey`、`ok` で `sign_in` があり、`probes` に `mastodon_htl` が無い記録
   - Mastodon 側が打ち切りかブロックだった記録(`mastodon_htl` が `unknown`、または `yes` で `secondary` が無い)。`secondary_checked_at`(無ければ `checked_at`)から 1 時間(`undetermined` と同じ間隔)たってから
-  - 足すときは前回の Mastodon 側の probe(`mastodon_htl`、`v2_instance`、MiAuth の記録なら `oauth_metadata` も)を消してから送る。misskey-oauth2 の記録(`oauth_metadata=yes`)はメタデータを取り直さず、記録の `oauth` から組み立てる(登録先は慣例の `/api/v1/apps`)
+  - 足すときは前回の Mastodon 側の probe(`mastodon_htl`、`v2_instance`、`oauth_metadata`)を消してから送る(5 節の「Mastodon 側」)。`mastodon_htl=yes` ならメタデータを 1 回取り直し、Mastodon 側の段階と `oauth`(`app_registration_endpoint` の登録先を含む)を作る。misskey-oauth2 の記録でも記録の `oauth` からは組み立てない(Misskey 側の `oauth` は登録先を持たないため)。主の `oauth` と判定は変えない
+  - 取り直しが 429・5xx・接続エラーなら、ほかの副側の打ち切りと同じ(`secondary` を付けず、`probes.oauth_metadata` は `unknown`、上の 1 時間後に問い合わせ直す)。404 など(メタデータ無し)なら Mastodon 側の通常の規則(`v2_instance`、段階 `v2` / `v1`、慣例パス)で、`probes.oauth_metadata` はその結果(`no`)になる
+  - Mastodon timeline が `yes` でなくメタデータを取らなかったとき、misskey-oauth2 の記録は `probes.oauth_metadata` を元のまま残す(MiAuth の記録では前回の Mastodon 側のものなので消えたまま)
   - NodeInfo の期限も来ていれば NodeInfo を先に確かめ、変化があれば全体を probe し直す(その probe で Mastodon 側も調べる)
   - `also_mastodon` なしの Resolve は、`secondary` の有無に関わらず記録をそのまま返す
 - ログイン失敗などでアプリが食い違いを報告したら(`Invalidate`、理由は 200 文字まで、空なら `invalidated`)、報告の時刻が最後の probe 以後なら、サインイン方式が決まった記録は次の Resolve ですぐ probe し直す。`undetermined` の記録には効かない(報告を記録しない。ブロック中の相手を早く叩き直さないため)。未対応の記録は報告を残すが間隔は変えない。新しい記録に報告は残さない
@@ -341,7 +344,7 @@ API の返り値(Server)は Record から再取得の項目(`first_seen`、`seco
 
 新しい実装を見つけたら、実測した応答でベクタを足し、全実装で通す。未知の実装の探索とベクタの下書きは `fediprobe-discover`(README)が行うが、仕様の外で、採用は人が行う。
 
-### 現在のベクタ(72 件)と共通データ
+### 現在のベクタ(74 件)と共通データ
 
 `webfinger.json` は 19 ケース。
 
@@ -355,5 +358,5 @@ API の返り値(Server)は Record から再取得の項目(`first_seen`、`seco
 | 判定保留・打ち切り | `rate-limited`、`server-error-on-mastodon`、`mastodon-metadata-rate-limited`、`mastodon-v2-instance-server-error`、`nodeinfo-error-unsupported`、`misskey-miauth-network-error`、`waf-403-html`、`snac` |
 | リダイレクト | `redirect-not-followed`、`redirect-to-www`、`redirect-to-subdomain` |
 | NodeInfo | `nodeinfo-recorded`、`nodeinfo-other-host`、`nodeinfo-profile-parameter`、`nodeinfo-conditional-304`、`nodeinfo-version-changed` |
-| 記録と失効 | `invalidated`、`features-unknown-expired`、`features-unknown-kept`、`features-known-kept`、`also-mastodon-added`(保存済みの記録に Mastodon 側だけ足す)、`also-mastodon-added-reuses-metadata`、`also-mastodon-off-cached`、`also-mastodon-retry`、`also-mastodon-retry-wait` |
+| 記録と失効 | `invalidated`、`features-unknown-expired`、`features-unknown-kept`、`features-known-kept`、`also-mastodon-added`(保存済みの記録に Mastodon 側だけ足す)、`also-mastodon-added-refetches-metadata`(misskey-oauth2 の記録に足すときはメタデータを取り直し、別の登録先を保つ)、`also-mastodon-added-metadata-rate-limited`(その取り直しが 429)、`also-mastodon-added-metadata-gone`(取り直しが 404 なら v2)、`also-mastodon-off-cached`、`also-mastodon-retry`、`also-mastodon-retry-wait` |
 | 接続先 | `private-refused`、`allow-private` |

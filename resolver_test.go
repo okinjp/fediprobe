@@ -196,3 +196,72 @@ func TestStoreSpec(t *testing.T) {
 		t.Error("schema 2 read")
 	}
 }
+
+// A misskey-oauth2 record gets its Mastodon side added later with the
+// metadata read again: its app_registration_endpoint is kept, and a 429 on
+// that read adds nothing until an hour later (spec section 8).
+func TestResolverAddSecondaryRefetchesMetadata(t *testing.T) {
+	ctx := context.Background()
+	var mu sync.Mutex
+	metaStatus, metaReads := http.StatusOK, 0
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/notes/timeline":
+			writeJSON(w, 401, `{"error":{"code":"CREDENTIAL_REQUIRED"}}`)
+		case "/api/v1/timelines/home":
+			writeJSON(w, 401, `{"error":"The access token is invalid"}`)
+		case "/.well-known/oauth-authorization-server":
+			mu.Lock()
+			st := metaStatus
+			metaReads++
+			mu.Unlock()
+			if st != http.StatusOK {
+				writeJSON(w, st, `{"error":"slow down"}`)
+				return
+			}
+			host := r.Host
+			writeJSON(w, 200, `{"authorization_endpoint":"https://`+host+`/oauth/authorize","token_endpoint":"https://`+host+
+				`/oauth/token","code_challenge_methods_supported":["S256"],"app_registration_endpoint":"https://`+host+`/api/mastodon/v1/apps"}`)
+		default:
+			writeHTML(w, 404)
+		}
+	})
+	st := &MemoryStore{}
+	r, host, now := testResolver(t, h, st)
+	reads := func() int { mu.Lock(); defer mu.Unlock(); n := metaReads; metaReads = 0; return n }
+
+	res, err := r.Resolve(ctx, host)
+	if err != nil || res.Preferred() != AuthMisskeyOAuth2 || res.Secondary != nil || reads() != 1 {
+		t.Fatalf("first: %+v %v", res, err)
+	}
+
+	r.AlsoMastodon = true
+	mu.Lock()
+	metaStatus = http.StatusTooManyRequests
+	mu.Unlock()
+	*now = now.Add(time.Minute)
+	res, err = r.Resolve(ctx, host)
+	if err != nil || res.Status != StatusOK || res.Preferred() != AuthMisskeyOAuth2 || res.Secondary != nil || reads() != 1 ||
+		res.Probes[ProbeOAuthMeta] != Unknown || res.Probes[ProbeMastodonHTL] != Yes {
+		t.Fatalf("429: %+v %v", res, err)
+	}
+
+	mu.Lock()
+	metaStatus = http.StatusOK
+	mu.Unlock()
+	*now = now.Add(59 * time.Minute)
+	if res, err = r.Resolve(ctx, host); err != nil || !res.Cached || reads() != 0 {
+		t.Fatalf("wait: %+v %v", res, err)
+	}
+	*now = now.Add(time.Minute)
+	res, err = r.Resolve(ctx, host)
+	if err != nil || res.Secondary == nil || res.Secondary.OAuth == nil || reads() != 1 {
+		t.Fatalf("retry: %+v %v", res, err)
+	}
+	if got, want := res.Secondary.OAuth.RegistrationEndpoint, "https://"+host+"/api/mastodon/v1/apps"; got != want {
+		t.Fatalf("registration endpoint %q, want %q", got, want)
+	}
+	if res.OAuth == nil || res.OAuth.RegistrationEndpoint != "" || res.Probes[ProbeOAuthMeta] != Yes {
+		t.Fatalf("primary: %+v", res)
+	}
+}
