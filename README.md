@@ -114,12 +114,23 @@ fediprobe -cache servers.json -stats         # 実装名 × API ごとのホス�
 まだ確かめていない Fediverse 実装を見つけるためのフィードバックループ。コアの外にあり(`cmd/fediprobe-discover`、`internal/discover`)、ライブラリ `fediprobe` からは使わない。Go のみ。
 
 1. 実装名を集める: FediDB(`api.fedidb.org/v1/software`)と、Misskey サーバーの `POST /api/federation/instances`(既定 mi.okin-jp.net、認証なし、100 件ずつ全ページ)
-2. [discover/known.json](discover/known.json)(spec/vectors と SURVEY で扱った実装)と照合する。比較は小文字・英数字だけ(`Iceshrimp.NET` = `iceshrimp-net`)
+2. [discover/known.json](discover/known.json)(spec/vectors・SURVEY・探索コマンドで扱った実装)と照合する。名前と別名(`aliases`)のどちらも既知として扱う。比較は小文字・英数字だけ(`Iceshrimp.NET` = `iceshrimp-net`)。確認済みの名前の再確認は下記
 3. 未知の実装ごとに、FediDB と Misskey の両方から代表ホストを最大 3 台選ぶ(別の登録可能ドメイン、応答停止・停止中・ブロックでない、30 日以内に通信があるもの、新しい順)。ホストの多い実装から順に、全体で 30 ホストまで、コアの `Prober` で NodeInfo 込みで probe する
 4. `-out`(既定 `discover-out/`)に書く:
    - `report.json`: 実行日時(UTC)、各ソースの件数とエラー、未知の実装一覧(FediDB のインスタンス数・Misskey のホスト数)、各ホストの判定(`Server` の形)
    - `report.md`: 人が読む要約
-   - `vectors-draft/*.json`: probe 中に受けた応答(ステータス・Content-Type・本文 64 KiB まで・Location・Link 等)を spec/vectors と同じ形にした下書き。`expect` は実際の判定。手元で再生して同じ判定になるかも確かめ、`report.json` の `replay` に書く。**自動では spec/vectors に足さない**。人が見て、名前・説明・本文を整えて移し、known.json にも名前を足す
+   - `vectors-draft/*.json`: probe 中に受けた応答(ステータス・Content-Type・本文 64 KiB まで・Location・Link 等)を spec/vectors と同じ形にした下書き。`expect` は実際の判定。手元で再生して同じ判定になるかも確かめ、`report.json` の `replay` に書く。**自動では spec/vectors に足さない**。人が見て、名前・説明・本文を整えて移し、known.json にも登録する
+
+### known.json と再確認
+
+各項目は `{"name": "forgejo", "status": "checked", "verdict": "none", "checked_at": "2026-12-06", "note": "…"}` の形。別名は `aliases`(例: `firefish` の `calckey`)、カバーするベクタは `vectors`。旧形式の文字列だけの項目は `status: vector` として読む。名前・別名が重複していたら、読み込みでエラーにする。
+
+| status | 意味 | 再確認 |
+|---|---|---|
+| `vector` | spec/vectors で挙動をカバー済み(その実装のベクタ、または同じ挙動の既存ベクタ) | しない |
+| `checked` | probe 済みでベクタを足さなかった(未対応・未判定を含む) | `checked_at` から `-recheck`(既定 180 日)過ぎたら、名前と別名を再び候補にする |
+
+`checked` を期限付きにするのは、実装が後から Mastodon API などを足すことがあるため。再確認の候補はレポートで「(再確認)」と示す(`report.json` の `recheck`)。確かめ直したら `checked_at` を更新するか、ベクタを足して `vector` にする。新しい実装を調べたら、ベクタを足したものは `vector`、足さなかったものは `checked` で登録する。
 
 ソースが失敗しても取れた分で続け、レポートにエラーを書く。
 
@@ -133,6 +144,7 @@ go run ./cmd/fediprobe-discover -fedidb '' -misskey https://example.social  # Mi
 |---|---|---|
 | `-out` | `discover-out` | 出力ディレクトリ |
 | `-known` | `discover/known.json` | 既知の実装名 |
+| `-recheck` | `4320h`(180 日) | `checked` の名前を再び候補にするまでの期間(0 で再確認しない) |
 | `-fedidb` | `https://api.fedidb.org` | FediDB の API。空で使わない |
 | `-misskey` | `https://mi.okin-jp.net` | federation/instances を読む Misskey 系サーバー。空で使わない |
 | `-misskey-pages` | `0`(全部) | 読むページ数の上限(1 ページ 100 件) |

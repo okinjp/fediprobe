@@ -294,13 +294,13 @@ API の返り値(Server)は Record から再取得の項目を除き、記録を
 
 新しい実装を見つけたら、実測した応答でベクタを足し、全実装で通す。未知の実装の探索とベクタの下書きは `fediprobe-discover`(README)が行うが、仕様の外で、採用は人が行う。
 
-### 現在のベクタ(56 件)
+### 現在のベクタ(60 件)
 
 | 分類 | ベクタ |
 |---|---|
-| Misskey 系 | `misskey-miauth`、`misskey-miauth-anonymous-timeline`(mi.okin-jp.net で実測)、`misskey-oauth2-only`、`misskey-oauth2-without-pkce`、`misskey-oauth2-other-host`(別ホストの認可基盤)、`misskey-no-signin`、`misskey-and-mastodon`、`firefish`、`meisskey` |
-| Mastodon 系 | `mastodon-pkce`(kmyblue、si.okin-jp.net で実測)、`mastodon-many-scopes`(scope 128 件まで)、`mastodon-metadata-other-host`(別ホストのエンドポイント)、`mastodon-metadata-http`(http のエンドポイントは採用しない)、`mastodon-public-home`、`misskey-error-on-mastodon-path`、`friendica`(ien.okin-jp.net で実測)、`pleroma`(現行、v2)、`pleroma-old`(v1)、`mitra`(text/plain の 401、v1)、`pixelfed`・`fedibird`(v2、メタデータなし)、`iceshrimp-net`(メタデータあり、PKCE なし)、`bridgy-fed`(api_versions) |
-| IndieAuth | `indieauth`、`indieauth-link-header`、`indieauth-other-host`(別ホストへの委任)、`indieauth-micro-blog`、`indieauth-metadata-other-host`(別ホストのメタデータを取得)、`indieauth-metadata-http`、`indieauth-metadata-other-host-private`、`indieauth-metadata-other-host-rate-limited` |
+| Misskey 系 | `misskey-miauth`、`misskey-miauth-anonymous-timeline`(mi.okin-jp.net で実測)、`misskey-oauth2-only`、`misskey-oauth2-without-pkce`、`misskey-oauth2-other-host`(別ホストの認可基盤)、`misskey-no-signin`、`misskey-and-mastodon`、`firefish`、`calckey`(Firefish の旧名、実測)、`meisskey` |
+| Mastodon 系 | `mastodon-pkce`(kmyblue、si.okin-jp.net で実測)、`mastodon-many-scopes`(scope 128 件まで)、`mastodon-metadata-other-host`(別ホストのエンドポイント)、`mastodon-metadata-http`(http のエンドポイントは採用しない)、`mastodon-public-home`、`misskey-error-on-mastodon-path`、`friendica`(ien.okin-jp.net で実測)、`pleroma`(現行、v2)、`pleroma-old`(v1)、`mitra`(text/plain の 401、v1)、`pixelfed`・`fedibird`(v2、メタデータなし)、`iceshrimp-net`(メタデータあり、PKCE なし)、`bridgy-fed`(api_versions)、`littlefedi`(metadata、実測)、`snapsmack`(v2、実測) |
+| IndieAuth | `indieauth`、`indieauth-link-header`、`indieauth-other-host`(別ホストへの委任)、`indieauth-micro-blog`、`indieauth-metadata-other-host`(別ホストのメタデータを取得)、`indieauth-metadata-http`、`indieauth-metadata-other-host-private`、`indieauth-metadata-other-host-rate-limited`、`microblogpub`(ホームページの indieauth-metadata、実測) |
 | 未対応 | `lemmy`、`peertube`、`spa-fallback` |
 | 判定保留・打ち切り | `rate-limited`、`server-error-on-mastodon`、`mastodon-metadata-rate-limited`、`mastodon-v2-instance-server-error`、`nodeinfo-error-unsupported`、`misskey-miauth-network-error`、`waf-403-html`、`snac` |
 | リダイレクト | `redirect-not-followed`、`redirect-to-www`、`redirect-to-subdomain` |

@@ -14,11 +14,8 @@ package discover
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
-	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -35,7 +32,8 @@ type Config struct {
 	FediDB       string        // FediDB API base (https://api.fedidb.org); "" skips FediDB
 	Misskey      string        // Misskey server base (https://mi.okin-jp.net); "" skips it
 	MisskeyPages int           // pages of 100 instances at most; 0 reads all
-	Known        []string      // known software names
+	Known        []string      // software names not probed (names and aliases)
+	Recheck      []string      // names probed again because their check is old (report only)
 	MaxHosts     int           // hosts probed in total at most
 	PerName      int           // hosts per unknown name at most
 	Recent       time.Duration // a candidate must have been seen this recently
@@ -60,7 +58,8 @@ type Report struct {
 	Options     map[string]any `json:"options"`
 	Sources     Sources        `json:"sources"`
 	KnownNames  int            `json:"known_names"`
-	Names       int            `json:"names"` // distinct software names collected
+	Recheck     []string       `json:"recheck,omitempty"` // known names whose check is old, candidates again
+	Names       int            `json:"names"`             // distinct software names collected
 	Unknown     []UnknownName  `json:"unknown"`
 	Probed      int            `json:"probed_hosts"`
 	Errors      []string       `json:"errors,omitempty"`
@@ -95,6 +94,7 @@ type UnknownName struct {
 	FediDBInstances int64    `json:"fedidb_instances,omitempty"`
 	FediDBUsers     int64    `json:"fedidb_users,omitempty"`
 	MisskeyHosts    int      `json:"misskey_hosts,omitempty"`
+	Recheck         bool     `json:"recheck,omitempty"` // a known name whose check is old
 	Skipped         string   `json:"skipped,omitempty"` // why no host was probed
 	// Excluded counts the hosts not used as candidates, by reason
 	// (not_responding, suspended, stale, no_last_seen, not_a_host).
@@ -124,21 +124,6 @@ func Key(name string) string {
 		}
 	}
 	return b.String()
-}
-
-// LoadKnown reads discover/known.json ({"names": [...]}).
-func LoadKnown(path string) ([]string, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var k struct {
-		Names []string `json:"names"`
-	}
-	if err := json.Unmarshal(b, &k); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	return k.Names, nil
 }
 
 type run struct {
@@ -205,11 +190,16 @@ func Run(ctx context.Context, cfg Config) Result {
 			},
 			Sources:    Sources{FediDB: SourceFediDB{URL: cfg.FediDB}, Misskey: SourceMisskey{URL: cfg.Misskey}},
 			KnownNames: len(cfg.Known),
+			Recheck:    cfg.Recheck,
 		},
 	}
 	known := map[string]bool{}
 	for _, n := range cfg.Known {
 		known[Key(n)] = true
+	}
+	recheck := map[string]bool{}
+	for _, n := range cfg.Recheck {
+		recheck[Key(n)] = true
 	}
 	names := map[string]*nameEntry{}
 	entry := func(raw string) *nameEntry {
@@ -219,7 +209,7 @@ func Run(ctx context.Context, cfg Config) Result {
 		}
 		e := names[k]
 		if e == nil {
-			e = &nameEntry{UnknownName: UnknownName{Key: k}, candidates: map[string]*candidate{}}
+			e = &nameEntry{UnknownName: UnknownName{Key: k, Recheck: recheck[k]}, candidates: map[string]*candidate{}}
 			names[k] = e
 		}
 		if !contains(e.Names, raw) {

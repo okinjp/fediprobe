@@ -1,6 +1,7 @@
 // Command fediprobe-discover looks for Fediverse software fediprobe has not
 // been checked against: it collects software names from FediDB and a
-// Misskey server's federation list, drops the names in discover/known.json,
+// Misskey server's federation list, drops the names in discover/known.json
+// (a "checked" name comes back after -recheck),
 // probes up to three hosts of each unknown name and writes report.json,
 // report.md and draft test vectors (vectors-draft/) to -out.
 //
@@ -22,6 +23,7 @@ import (
 func main() {
 	out := flag.String("out", "discover-out", "directory for report.json, report.md and vectors-draft/")
 	known := flag.String("known", "discover/known.json", "known software names")
+	recheck := flag.Duration("recheck", 180*24*time.Hour, "a checked (no vector) known name is a candidate again this long after its checked_at (0: never)")
 	fedidb := flag.String("fedidb", "https://api.fedidb.org", "FediDB API base; empty to skip")
 	misskey := flag.String("misskey", "https://mi.okin-jp.net", "Misskey server whose /api/federation/instances is read; empty to skip")
 	misskeyPages := flag.Int("misskey-pages", 0, "pages of 100 instances to read at most (0: all)")
@@ -33,18 +35,19 @@ func main() {
 	bodyLimit := flag.Int("body-limit", 64<<10, "bytes of each response body kept in a draft")
 	flag.Parse()
 	if flag.NArg() != 0 || *interval < time.Second {
-		fmt.Fprintln(os.Stderr, "usage: fediprobe-discover [-out dir] [-known file] [-fedidb url] [-misskey url] [-misskey-pages n] [-max-hosts n] [-per-name n] [-recent d] [-interval d>=1s] [-timeout d] [-body-limit n]")
+		fmt.Fprintln(os.Stderr, "usage: fediprobe-discover [-out dir] [-known file] [-recheck d] [-fedidb url] [-misskey url] [-misskey-pages n] [-max-hosts n] [-per-name n] [-recent d] [-interval d>=1s] [-timeout d] [-body-limit n]")
 		os.Exit(2)
 	}
-	names, err := discover.LoadKnown(*known)
+	k, err := discover.LoadKnown(*known)
 	if err != nil {
 		fail(err)
 	}
+	names, due := k.Names(time.Now(), *recheck)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	start := time.Now()
 	r := discover.Run(ctx, discover.Config{
-		FediDB: *fedidb, Misskey: *misskey, MisskeyPages: *misskeyPages, Known: names,
+		FediDB: *fedidb, Misskey: *misskey, MisskeyPages: *misskeyPages, Known: names, Recheck: due,
 		MaxHosts: *maxHosts, PerName: *perName, Recent: *recent, Interval: *interval,
 		Timeout: *timeout, BodyLimit: *bodyLimit,
 	})

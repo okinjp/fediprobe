@@ -69,6 +69,15 @@ func verdict(h Host) string {
 	return v
 }
 
+// nameCell is the names of u, marked when it is a recheck.
+func nameCell(u UnknownName) string {
+	s := strings.Join(u.Names, ", ")
+	if u.Recheck {
+		s += "(再確認)"
+	}
+	return s
+}
+
 // Markdown is report.md.
 func Markdown(r Report) string {
 	var b strings.Builder
@@ -94,7 +103,11 @@ func Markdown(r Report) string {
 			unprobed++
 		}
 	}
-	fmt.Fprintf(&b, "\n- 実装名 %d(既知 %d 件と照合)、未知 %d、probe したホスト %d\n\n", r.Names, r.KnownNames, len(r.Unknown), r.Probed)
+	fmt.Fprintf(&b, "\n- 実装名 %d(既知の名前・別名 %d 件と照合)、未知 %d、probe したホスト %d\n", r.Names, r.KnownNames, len(r.Unknown), r.Probed)
+	if len(r.Recheck) > 0 {
+		fmt.Fprintf(&b, "- 確認から期間が過ぎて再確認の候補に戻した既知の名前: %s\n", strings.Join(r.Recheck, ", "))
+	}
+	b.WriteString("\n")
 	if len(r.Errors) > 0 {
 		b.WriteString("## エラー\n\n")
 		for _, e := range r.Errors {
@@ -117,7 +130,7 @@ func Markdown(r Report) string {
 					draft += "(再現せず)"
 				}
 			}
-			fmt.Fprintf(&b, "| %s | %d / %d | %s | %s | %s | %s |\n", cell(strings.Join(u.Names, ", ")),
+			fmt.Fprintf(&b, "| %s | %d / %d | %s | %s | %s | %s |\n", cell(nameCell(u)),
 				u.FediDBInstances, u.MisskeyHosts, cell(h.Host), cell(verdict(h)), cell(ni), cell(draft))
 		}
 	}
@@ -147,7 +160,7 @@ func Markdown(r Report) string {
 				}
 				why += "(" + strings.Join(parts, "、") + ")"
 			}
-			fmt.Fprintf(&b, "| %s | %d | %d | %s |\n", cell(strings.Join(u.Names, ", ")), u.FediDBInstances, u.MisskeyHosts, cell(why))
+			fmt.Fprintf(&b, "| %s | %d | %d | %s |\n", cell(nameCell(u)), u.FediDBInstances, u.MisskeyHosts, cell(why))
 		}
 		b.WriteString("\n")
 	}
