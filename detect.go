@@ -330,6 +330,10 @@ func (p *Prober) probe(ctx context.Context, host string, prev *Record, withNI bo
 		})
 	}
 	undetermined := decide(&s, meta, v2, ia)
+	// A back-off during the decision probes leaves the answer open, even when
+	// an API was found (a Mastodon stage is a guess then). NodeInfo is not
+	// part of the decision, so a back-off there only delays NodeInfo.
+	undetermined = undetermined || r.stopped
 
 	rec := Record{Server: s, FirstSeen: r.now}
 	if prev != nil {
@@ -358,7 +362,7 @@ func (p *Prober) probe(ctx context.Context, host string, prev *Record, withNI bo
 		rec.RedirectTo = r.redirectTo
 	}
 	rec.Status = StatusOK
-	if undetermined || (r.stopped && len(rec.SignIn) == 0) {
+	if undetermined {
 		rec.Status, rec.Reason = StatusUndetermined, r.reason
 	}
 	rec.Info = rec.Info.orNil()

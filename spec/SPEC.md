@@ -152,7 +152,7 @@ Mastodon のアプリ登録(`POST /api/v1/apps`)は probe しない。最初の�
 
 - IndieAuth の `unknown`(ホームページの 401・403、打ち切り)も `undetermined` に数える(実装時の判断、未確認)
 - 両 API を話す実装は Misskey ネイティブで読む
-- `status` は `ok` か `undetermined`。上の表で `undetermined` になるか、打ち切りが起きてサインイン方式が一つも無いときに `undetermined` になり、`reason` を付ける(3 節)。打ち切りが起きてもサインイン方式が決まっていれば `ok`
+- `status` は `ok` か `undetermined`。上の表で `undetermined` になるか、判定の probe(`nodeinfo` 以外)で打ち切りが起きたときに `undetermined` になり、`reason` を付ける(3 節)。API とサインイン方式が分かっていても、打ち切りで段階などが決まらなければ `undetermined` とし、分かった値はそのまま返す(Mastodon のメタデータや `/api/v2/instance` が 429・5xx のとき、段階 `v1` を 7 日保持しないため)。`nodeinfo` の打ち切りは判定を変えない(8 節の back-off だけ)
 - `refused` のときは結果を返さずエラー `non_public`(2 節)
 
 ### Mastodon 系の段階
@@ -224,10 +224,6 @@ Mastodon のアプリ登録(`POST /api/v1/apps`)は probe しない。最初の�
 - NodeInfo だけの確認で name か version が前回と違えば、判定の記録を間隔を待たずに失効させ、すぐ probe し直す(NodeInfo はいま読んだものを使う)。名前で分岐するのではなく「変化」を合図にするだけ
 - ログイン失敗などでアプリが食い違いを報告したら(`Invalidate`、理由は 200 文字まで、空なら `invalidated`)、報告の時刻が最後の probe 以後なら、サインイン方式が決まった記録は次の Resolve ですぐ probe し直す。`undetermined` の記録には効かない(報告を記録しない。ブロック中の相手を早く叩き直さないため)。未対応の記録は報告を残すが間隔は変えない。新しい記録に報告は残さない
 
-現状の注意(実装の挙動として):
-
-- NodeInfo は判定に使わないが、判定と同じ実行で NodeInfo が打ち切りになり、かつサインイン方式が無いホスト(未対応)では、`status` が `undetermined`(理由は NodeInfo の打ち切り理由)になり、間隔も 1 時間になる
-- 逆に、Mastodon の `oauth_metadata` が打ち切り(429 など)でも `mastodon_htl=yes` ならサインイン方式は決まるので `ok`(段階 `v1`、慣例のエンドポイント、`reason` なし)で、間隔は 7 日になる
 
 ## 9. 保存形式 schema 1
 
@@ -287,7 +283,7 @@ API の返り値(Server)は Record から再取得の項目を除き、記録を
 
 新しい実装を見つけたら、実測した応答でベクタを足し、全実装で通す。
 
-### 現在のベクタ(40 件)
+### 現在のベクタ(43 件)
 
 | 分類 | ベクタ |
 |---|---|
@@ -295,7 +291,7 @@ API の返り値(Server)は Record から再取得の項目を除き、記録を
 | Mastodon 系 | `mastodon-pkce`(kmyblue、si.okin-jp.net で実測)、`mastodon-public-home`、`misskey-error-on-mastodon-path`、`friendica`(ien.okin-jp.net で実測)、`pleroma`(v1)、`mitra`(text/plain の 401、v1)、`pixelfed`・`fedibird`(v2、メタデータなし)、`iceshrimp-net`(メタデータあり、PKCE なし)、`bridgy-fed`(api_versions) |
 | IndieAuth | `indieauth`、`indieauth-link-header`、`indieauth-other-host` |
 | 未対応 | `lemmy`、`peertube`、`spa-fallback` |
-| 判定保留・打ち切り | `rate-limited`、`server-error-on-mastodon`、`misskey-miauth-network-error`、`waf-403-html`、`snac` |
+| 判定保留・打ち切り | `rate-limited`、`server-error-on-mastodon`、`mastodon-metadata-rate-limited`、`mastodon-v2-instance-server-error`、`nodeinfo-error-unsupported`、`misskey-miauth-network-error`、`waf-403-html`、`snac` |
 | リダイレクト | `redirect-not-followed`、`redirect-to-www`、`redirect-to-subdomain` |
 | NodeInfo | `nodeinfo-recorded`、`nodeinfo-other-host`、`nodeinfo-profile-parameter`、`nodeinfo-conditional-304`、`nodeinfo-version-changed` |
 | 記録と失効 | `invalidated` |

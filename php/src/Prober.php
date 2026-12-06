@@ -145,6 +145,9 @@ final class Prober
             });
         }
         $undetermined = self::decide($s, $meta, $v2, $ia);
+        // A back-off during the decision probes leaves the answer open, even when
+        // an API was found. NodeInfo is not part of the decision.
+        $undetermined = $undetermined || $this->stopped;
 
         $rec = new Record($s, $this->now);
         if ($prev !== null) {
@@ -168,7 +171,7 @@ final class Prober
         }
         $s->redirectTo = $this->redirectTo;
         $s->status = Server::STATUS_OK;
-        if ($undetermined || ($this->stopped && $s->signIn === [])) {
+        if ($undetermined) {
             $s->status = Server::STATUS_UNDETERMINED;
             $s->reason = $this->reason;
         }
