@@ -292,7 +292,7 @@ API の返り値(Server)は Record から再取得の項目を除き、記録を
 - `expect.auth` は推奨の方式(`sign_in` の先頭)。`oauth_metadata` は `probes.oauth_metadata` が `yes` か、`pkce_s256` は `oauth.pkce_s256`。`probes` は常に全体を比べる。`oauth`・`info`・`features` は書いたときだけ全体を比べ(`features` は `options.features` のときだけ書く)、`record` は Store に残った記録のうち書いたキーだけを比べる。`error: "non_public"` はエラーを期待する
 - `expect.requests` は送られたリクエストの順番そのもの(余計な 1 本も失敗)。`request_headers` は書いたヘッダの値を確かめる
 
-新しい実装を見つけたら、実測した応答でベクタを足し、全実装で通す。
+新しい実装を見つけたら、実測した応答でベクタを足し、全実装で通す。未知の実装の探索とベクタの下書きは `fediprobe-discover`(README)が行うが、仕様の外で、採用は人が行う。
 
 ### 現在のベクタ(56 件)
 

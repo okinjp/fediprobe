@@ -1,4 +1,5 @@
-# fediprobe CI: checks only (a library; the CLI is built to see that it builds).
+# fediprobe CI: checks on pushes and MRs (a library; the CLIs are built to see
+# that they build), and the discover job on scheduled pipelines only.
 # Image pinned by digest, same as fedisum. Update tag and digest together.
 default:
   image: golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
@@ -21,6 +22,10 @@ workflow:
 
 check:
   stage: test
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+      when: never
+    - when: on_success
   script:
     - go mod verify
     - test -z "$(gofmt -l $(git ls-files '*.go'))" || { gofmt -l .; exit 1; }
@@ -28,6 +33,7 @@ check:
     - go test -race -cover ./...
     - go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
     - CGO_ENABLED=0 go build -trimpath -o /dev/null ./cmd/fediprobe
+    - CGO_ENABLED=0 go build -trimpath -o /dev/null ./cmd/fediprobe-discover
 
 # The PHP implementation runs the same spec (spec/*.json) on the lowest
 # supported and the newest PHP. Images pinned by digest; update with the tag.
@@ -35,6 +41,10 @@ check-php:
   stage: test
   image: $PHP_IMAGE
   cache: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+      when: never
+    - when: on_success
   parallel:
     matrix:
       - PHP_IMAGE: php:8.2-cli-bookworm@sha256:97edc14a3ba82f8c310f0f7cc48f877e519f628c3e743cc65ef7c833e882312d
@@ -43,3 +53,20 @@ check-php:
     - php -v
     - for f in php/src/*.php php/tests/*.php; do php -l "$f" >/dev/null || exit 1; done
     - php php/tests/run.php
+
+# Looks for software fediprobe has not been checked against (README,
+# "探索コマンド"). Runs only in a scheduled pipeline (Build → Pipeline
+# schedules, weekly on main) on the self-hosted runner. It adds nothing to
+# the repository: the report and draft vectors are artifacts, adopted by hand.
+discover:
+  stage: test
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+  tags: [amd]
+  timeout: 1h
+  script:
+    - go run ./cmd/fediprobe-discover -out discover-out
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths: [discover-out/]

@@ -1,3 +1,5 @@
 /fediprobe
 /.go/
 /.cache/
+/discover-out/
+/fediprobe-discover
