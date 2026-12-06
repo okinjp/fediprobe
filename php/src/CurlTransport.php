@@ -106,17 +106,19 @@ final class CurlTransport implements Transport
         if (filter_var($name, FILTER_VALIDATE_IP) !== false) {
             return [$name];
         }
-        $out = [];
-        $recs = @dns_get_record($name, DNS_A | DNS_AAAA);
-        foreach ($recs ?: [] as $r) {
-            if (isset($r['ip'])) {
-                $out[] = $r['ip'];
-            } elseif (isset($r['ipv6'])) {
-                $out[] = $r['ipv6'];
-            }
-        }
+        // System resolver first: it consults /etc/hosts, so names defined
+        // there (localhost in the tests) resolve at once. dns_get_record
+        // queries DNS directly and ignores /etc/hosts, so the same names
+        // cost a DNS timeout (measured 5 s per request on this VM).
+        $out = @gethostbynamel($name) ?: [];
         if ($out === []) {
-            $out = @gethostbynamel($name) ?: [];
+            // No A record: the host may be IPv6-only, so ask DNS for AAAA.
+            $recs = @dns_get_record($name, DNS_AAAA);
+            foreach ($recs ?: [] as $r) {
+                if (isset($r['ipv6'])) {
+                    $out[] = $r['ipv6'];
+                }
+            }
         }
         if ($out === []) {
             throw new NetworkError('cannot resolve ' . $name);
