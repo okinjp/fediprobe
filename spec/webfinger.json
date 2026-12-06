@@ -1,0 +1,455 @@
+{
+  "description": "LookupAccountHost(PHP: lookupAccountHost)の共通テストデータ。{host} は試験サーバー(アカウントのドメイン)。responses・default・private_address・private_hosts はベクタ(SPEC 10 節)と同じ。expect は host(正規化したサーバーのホスト)か error(unknown / temporary / non_public / invalid)と、送ったリクエストの順番",
+  "cases": [
+    {
+      "name": "same-host",
+      "description": "self がアカウントのドメインと同じホスト",
+      "user": "alice",
+      "domain": "{host}",
+      "responses": {
+        "GET /.well-known/webfinger?resource=acct:alice@{host}": {
+          "status": 200,
+          "content_type": "application/jrd+json; charset=utf-8",
+          "body": "{\"subject\":\"acct:alice@{host}\",\"links\":[{\"rel\":\"http://webfinger.net/rel/profile-page\",\"type\":\"text/html\",\"href\":\"https://{host}/@alice\"},{\"rel\":\"self\",\"type\":\"application/activity+json\",\"href\":\"https://{host}/users/alice\"}]}"
+        }
+      },
+      "default": {
+        "status": 404,
+        "content_type": "text/html; charset=utf-8",
+        "body": "<!DOCTYPE html><html></html>"
+      },
+      "expect": {
+        "host": "{host}",
+        "requests": [
+          "GET /.well-known/webfinger?resource=acct:alice@{host}"
+        ]
+      }
+    },
+    {
+      "name": "other-host",
+      "description": "self が別ホスト(WebFinger の委任、LOCAL_DOMAIN が WEB_DOMAIN を返す)",
+      "user": "alice",
+      "domain": "{host}",
+      "responses": {
+        "GET /.well-known/webfinger?resource=acct:alice@{host}": {
+          "status": 200,
+          "content_type": "application/jrd+json; charset=utf-8",
+          "body": "{\"subject\":\"acct:alice@{host}\",\"links\":[{\"rel\":\"self\",\"type\":\"application/activity+json\",\"href\":\"https://social.example.com/users/alice\"}]}"
+        }
+      },
+      "default": {
+        "status": 404,
+        "content_type": "text/html; charset=utf-8",
+        "body": "<!DOCTYPE html><html></html>"
+      },
+      "expect": {
+        "host": "social.example.com",
+        "requests": [
+          "GET /.well-known/webfinger?resource=acct:alice@{host}"
+        ]
+      }
+    },
+    {
+      "name": "ld-json-profile",
+      "description": "type が application/ld+json + ActivityStreams の profile でもよい。ホストは正規化する",
+      "user": "alice",
+      "domain": "{host}",
+      "responses": {
+        "GET /.well-known/webfinger?resource=acct:alice@{host}": {
+          "status": 200,
+          "content_type": "application/jrd+json; charset=utf-8",
+          "body": "{\"subject\":\"acct:alice@{host}\",\"links\":[{\"rel\":\"self\",\"type\":\"application/ld+json; profile=\\\"https://www.w3.org/ns/activitystreams\\\"\",\"href\":\"https://Social.Example.COM:443/users/alice\"}]}"
+        }
+      },
+      "default": {
+        "status": 404,
+        "content_type": "text/html; charset=utf-8",
+        "body": "<!DOCTYPE html><html></html>"
+      },
+      "expect": {
+        "host": "social.example.com",
+        "requests": [
+          "GET /.well-known/webfinger?resource=acct:alice@{host}"
+        ]
+      }
+    },
+    {
+      "name": "redirect-once",
+      "description": "3xx で Location が https の絶対 URL なら 1 回だけ追う(Mastodon の LOCAL_DOMAIN から WEB_DOMAIN へのリダイレクト)",
+      "user": "alice",
+      "domain": "{host}",
+      "responses": {
+        "GET /.well-known/webfinger?resource=acct:alice@{host}": {
+          "status": 301,
+          "location": "https://social.example.com/.well-known/webfinger?resource=acct:alice@{host}"
+        },
+        "GET https://social.example.com/.well-known/webfinger?resource=acct:alice@{host}": {
+          "status": 200,
+          "content_type": "application/jrd+json; charset=utf-8",
+          "body": "{\"subject\":\"acct:alice@{host}\",\"links\":[{\"rel\":\"self\",\"type\":\"application/activity+json\",\"href\":\"https://social.example.com/users/alice\"}]}"
+        }
+      },
+      "default": {
+        "status": 404,
+        "content_type": "text/html; charset=utf-8",
+        "body": "<!DOCTYPE html><html></html>"
+      },
+      "expect": {
+        "host": "social.example.com",
+        "requests": [
+          "GET /.well-known/webfinger?resource=acct:alice@{host}",
+          "GET https://social.example.com/.well-known/webfinger?resource=acct:alice@{host}"
+        ]
+      }
+    },
+    {
+      "name": "redirect-twice",
+      "description": "2 回目のリダイレクトは追わない",
+      "user": "alice",
+      "domain": "{host}",
+      "responses": {
+        "GET /.well-known/webfinger?resource=acct:alice@{host}": {
+          "status": 302,
+          "location": "https://a.example.com/.well-known/webfinger?resource=acct:alice@{host}"
+        },
+        "GET https://a.example.com/.well-known/webfinger?resource=acct:alice@{host}": {
+          "status": 302,
+          "location": "https://b.example.com/.well-known/webfinger?resource=acct:alice@{host}"
+        }
+      },
+      "default": {
+        "status": 404,
+        "content_type": "text/html; charset=utf-8",
+        "body": "<!DOCTYPE html><html></html>"
+      },
+      "expect": {
+        "error": "unknown",
+        "requests": [
+          "GET /.well-known/webfinger?resource=acct:alice@{host}",
+          "GET https://a.example.com/.well-known/webfinger?resource=acct:alice@{host}"
+        ]
+      }
+    },
+    {
+      "name": "redirect-relative",
+      "description": "Location が https の絶対 URL でなければ追わない",
+      "user": "alice",
+      "domain": "{host}",
+      "responses": {
+        "GET /.well-known/webfinger?resource=acct:alice@{host}": {
+          "status": 302,
+          "location": "/webfinger?resource=acct:alice@{host}"
+        }
+      },
+      "default": {
+        "status": 404,
+        "content_type": "text/html; charset=utf-8",
+        "body": "<!DOCTYPE html><html></html>"
+      },
+      "expect": {
+        "error": "unknown",
+        "requests": [
+          "GET /.well-known/webfinger?resource=acct:alice@{host}"
+        ]
+      }
+    },
+    {
+      "name": "no-self",
+      "description": "self が無い(profile-page だけ)",
+      "user": "alice",
+      "domain": "{host}",
+      "responses": {
+        "GET /.well-known/webfinger?resource=acct:alice@{host}": {
+          "status": 200,
+          "content_type": "application/jrd+json; charset=utf-8",
+          "body": "{\"subject\":\"acct:alice@{host}\",\"links\":[{\"rel\":\"http://webfinger.net/rel/profile-page\",\"type\":\"text/html\",\"href\":\"https://{host}/@alice\"}]}"
+        }
+      },
+      "default": {
+        "status": 404,
+        "content_type": "text/html; charset=utf-8",
+        "body": "<!DOCTYPE html><html></html>"
+      },
+      "expect": {
+        "error": "unknown",
+        "requests": [
+          "GET /.well-known/webfinger?resource=acct:alice@{host}"
+        ]
+      }
+    },
+    {
+      "name": "self-other-type",
+      "description": "self の type が ActivityStreams でない",
+      "user": "alice",
+      "domain": "{host}",
+      "responses": {
+        "GET /.well-known/webfinger?resource=acct:alice@{host}": {
+          "status": 200,
+          "content_type": "application/jrd+json; charset=utf-8",
+          "body": "{\"subject\":\"acct:alice@{host}\",\"links\":[{\"rel\":\"self\",\"type\":\"text/html\",\"href\":\"https://{host}/@alice\"}]}"
+        }
+      },
+      "default": {
+        "status": 404,
+        "content_type": "text/html; charset=utf-8",
+        "body": "<!DOCTYPE html><html></html>"
+      },
+      "expect": {
+        "error": "unknown",
+        "requests": [
+          "GET /.well-known/webfinger?resource=acct:alice@{host}"
+        ]
+      }
+    },
+    {
+      "name": "http-self",
+      "description": "http の self は採用しない",
+      "user": "alice",
+      "domain": "{host}",
+      "responses": {
+        "GET /.well-known/webfinger?resource=acct:alice@{host}": {
+          "status": 200,
+          "content_type": "application/jrd+json; charset=utf-8",
+          "body": "{\"subject\":\"acct:alice@{host}\",\"links\":[{\"rel\":\"self\",\"type\":\"application/activity+json\",\"href\":\"http://{host}/users/alice\"}]}"
+        }
+      },
+      "default": {
+        "status": 404,
+        "content_type": "text/html; charset=utf-8",
+        "body": "<!DOCTYPE html><html></html>"
+      },
+      "expect": {
+        "error": "unknown",
+        "requests": [
+          "GET /.well-known/webfinger?resource=acct:alice@{host}"
+        ]
+      }
+    },
+    {
+      "name": "http-self-then-https",
+      "description": "http の self は飛ばし、次の https の self を使う",
+      "user": "alice",
+      "domain": "{host}",
+      "responses": {
+        "GET /.well-known/webfinger?resource=acct:alice@{host}": {
+          "status": 200,
+          "content_type": "application/jrd+json; charset=utf-8",
+          "body": "{\"subject\":\"acct:alice@{host}\",\"links\":[{\"rel\":\"self\",\"type\":\"application/activity+json\",\"href\":\"http://old.example.com/users/alice\"},{\"rel\":\"self\",\"type\":\"application/activity+json\",\"href\":\"https://social.example.com/users/alice\"}]}"
+        }
+      },
+      "default": {
+        "status": 404,
+        "content_type": "text/html; charset=utf-8",
+        "body": "<!DOCTYPE html><html></html>"
+      },
+      "expect": {
+        "host": "social.example.com",
+        "requests": [
+          "GET /.well-known/webfinger?resource=acct:alice@{host}"
+        ]
+      }
+    },
+    {
+      "name": "not-found",
+      "description": "404",
+      "user": "alice",
+      "domain": "{host}",
+      "responses": {},
+      "default": {
+        "status": 404,
+        "content_type": "text/html; charset=utf-8",
+        "body": "<!DOCTYPE html><html></html>"
+      },
+      "expect": {
+        "error": "unknown",
+        "requests": [
+          "GET /.well-known/webfinger?resource=acct:alice@{host}"
+        ]
+      }
+    },
+    {
+      "name": "not-json",
+      "description": "200 だが HTML(SPA)",
+      "user": "alice",
+      "domain": "{host}",
+      "responses": {
+        "GET /.well-known/webfinger?resource=acct:alice@{host}": {
+          "status": 200,
+          "content_type": "text/html; charset=utf-8",
+          "body": "<!DOCTYPE html><html></html>"
+        }
+      },
+      "default": {
+        "status": 404,
+        "content_type": "text/html; charset=utf-8",
+        "body": "<!DOCTYPE html><html></html>"
+      },
+      "expect": {
+        "error": "unknown",
+        "requests": [
+          "GET /.well-known/webfinger?resource=acct:alice@{host}"
+        ]
+      }
+    },
+    {
+      "name": "rate-limited",
+      "description": "429 は一時的な失敗",
+      "user": "alice",
+      "domain": "{host}",
+      "responses": {
+        "GET /.well-known/webfinger?resource=acct:alice@{host}": {
+          "status": 429,
+          "content_type": "application/json",
+          "body": "{\"error\":\"Too many requests\"}"
+        }
+      },
+      "default": {
+        "status": 404,
+        "content_type": "text/html; charset=utf-8",
+        "body": "<!DOCTYPE html><html></html>"
+      },
+      "expect": {
+        "error": "temporary",
+        "requests": [
+          "GET /.well-known/webfinger?resource=acct:alice@{host}"
+        ]
+      }
+    },
+    {
+      "name": "server-error",
+      "description": "5xx は一時的な失敗",
+      "user": "alice",
+      "domain": "{host}",
+      "responses": {
+        "GET /.well-known/webfinger?resource=acct:alice@{host}": {
+          "status": 503,
+          "content_type": "text/html",
+          "body": "unavailable"
+        }
+      },
+      "default": {
+        "status": 404,
+        "content_type": "text/html; charset=utf-8",
+        "body": "<!DOCTYPE html><html></html>"
+      },
+      "expect": {
+        "error": "temporary",
+        "requests": [
+          "GET /.well-known/webfinger?resource=acct:alice@{host}"
+        ]
+      }
+    },
+    {
+      "name": "redirect-target-rate-limited",
+      "description": "追った先の 429 も一時的な失敗",
+      "user": "alice",
+      "domain": "{host}",
+      "responses": {
+        "GET /.well-known/webfinger?resource=acct:alice@{host}": {
+          "status": 301,
+          "location": "https://social.example.com/.well-known/webfinger?resource=acct:alice@{host}"
+        },
+        "GET https://social.example.com/.well-known/webfinger?resource=acct:alice@{host}": {
+          "status": 429,
+          "content_type": "application/json",
+          "body": "{}"
+        }
+      },
+      "default": {
+        "status": 404,
+        "content_type": "text/html; charset=utf-8",
+        "body": "<!DOCTYPE html><html></html>"
+      },
+      "expect": {
+        "error": "temporary",
+        "requests": [
+          "GET /.well-known/webfinger?resource=acct:alice@{host}",
+          "GET https://social.example.com/.well-known/webfinger?resource=acct:alice@{host}"
+        ]
+      }
+    },
+    {
+      "name": "private",
+      "description": "アカウントのドメインが非公開アドレスだけなら接続しない",
+      "user": "alice",
+      "domain": "{host}",
+      "private_address": true,
+      "responses": {},
+      "default": {
+        "status": 404,
+        "content_type": "text/html; charset=utf-8",
+        "body": "<!DOCTYPE html><html></html>"
+      },
+      "expect": {
+        "error": "non_public",
+        "requests": []
+      }
+    },
+    {
+      "name": "redirect-private",
+      "description": "リダイレクト先が非公開アドレスだけなら接続しない",
+      "user": "alice",
+      "domain": "{host}",
+      "private_hosts": [
+        "lan.example.com"
+      ],
+      "responses": {
+        "GET /.well-known/webfinger?resource=acct:alice@{host}": {
+          "status": 301,
+          "location": "https://lan.example.com/.well-known/webfinger?resource=acct:alice@{host}"
+        }
+      },
+      "default": {
+        "status": 404,
+        "content_type": "text/html; charset=utf-8",
+        "body": "<!DOCTYPE html><html></html>"
+      },
+      "expect": {
+        "error": "non_public",
+        "requests": [
+          "GET /.well-known/webfinger?resource=acct:alice@{host}"
+        ]
+      }
+    },
+    {
+      "name": "invalid-user",
+      "description": "ユーザー名に @ を含むなどは入力の誤り(照会しない)",
+      "user": "alice@x",
+      "domain": "{host}",
+      "responses": {},
+      "default": {
+        "status": 404,
+        "content_type": "text/html; charset=utf-8",
+        "body": "<!DOCTYPE html><html></html>"
+      },
+      "expect": {
+        "error": "invalid",
+        "requests": []
+      }
+    },
+    {
+      "name": "escaped-user",
+      "description": "ユーザー名の非予約文字以外は %XX にする",
+      "user": "a+bあ",
+      "domain": "{host}",
+      "responses": {
+        "GET /.well-known/webfinger?resource=acct:a%2Bb%E3%81%82@{host}": {
+          "status": 200,
+          "content_type": "application/jrd+json; charset=utf-8",
+          "body": "{\"subject\":\"acct:alice@{host}\",\"links\":[{\"rel\":\"self\",\"type\":\"application/activity+json\",\"href\":\"https://{host}/users/ab\"}]}"
+        }
+      },
+      "default": {
+        "status": 404,
+        "content_type": "text/html; charset=utf-8",
+        "body": "<!DOCTYPE html><html></html>"
+      },
+      "expect": {
+        "host": "{host}",
+        "requests": [
+          "GET /.well-known/webfinger?resource=acct:a%2Bb%E3%81%82@{host}"
+        ]
+      }
+    }
+  ]
+}

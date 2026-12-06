@@ -54,7 +54,7 @@
     {"name": "pixelfed", "status": "vector", "verdict": "mastodon / mastodon-oauth", "checked_at": "2026-12-06", "vectors": ["pixelfed"]},
     {"name": "pleroma", "status": "vector", "verdict": "mastodon / mastodon-oauth", "checked_at": "2026-12-06", "vectors": ["pleroma", "pleroma-old"]},
     {"name": "plume", "status": "checked", "verdict": "none", "checked_at": "2026-12-06", "note": "SURVEY: FediDB 11〜50 位"},
-    {"name": "seiran", "status": "vector", "verdict": "misskey / miauth", "checked_at": "2026-12-06", "vectors": ["misskey-miauth"], "note": "SURVEY: FediDB 11〜50 位"},
+    {"name": "seiran", "status": "vector", "verdict": "misskey / miauth", "checked_at": "2026-12-06", "vectors": ["misskey-miauth", "seiran", "seiran-also-mastodon"], "note": "SURVEY: FediDB 11〜50 位"},
     {"name": "sharkey", "status": "vector", "verdict": "misskey / miauth", "checked_at": "2026-12-06", "vectors": ["misskey-miauth"], "note": "SURVEY: FediDB 11〜50 位"},
     {"name": "smithereen", "status": "checked", "verdict": "none", "checked_at": "2026-12-06", "note": "SURVEY: FediDB 11〜50 位"},
     {"name": "snac", "status": "vector", "verdict": "undetermined", "checked_at": "2026-12-06", "vectors": ["snac"], "note": "HTL 401 が text/html の空本文"},

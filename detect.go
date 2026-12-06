@@ -114,6 +114,11 @@ type Server struct {
 	// supported (StatusOK) or not known (StatusUndetermined).
 	SignIn []string     `json:"sign_in,omitempty"`
 	OAuth  *OAuthServer `json:"oauth,omitempty"`
+	// Secondary is the other API the host also speaks (spec section 6):
+	// the Mastodon side of a Misskey host when asked for (Options.
+	// AlsoMastodon, Resolver.AlsoMastodon), or {API: misskey} when a
+	// Misskey host without a usable sign-in is read through its Mastodon API.
+	Secondary *Secondary `json:"secondary,omitempty"`
 	// RedirectTo is a host a probe was redirected to (not followed). The
 	// app may ask the user and Resolve that host instead.
 	RedirectTo string    `json:"redirect_to,omitempty"`
@@ -132,6 +137,17 @@ func (s Server) Preferred() string {
 		return ""
 	}
 	return s.SignIn[0]
+}
+
+// Secondary is the other API of a host that speaks both. With API
+// APIMastodon it carries the Mastodon sign-in as a Server would; with
+// APIMisskey only the API (the Misskey side had no usable sign-in).
+type Secondary struct {
+	API                string       `json:"api"`
+	MastodonStage      string       `json:"mastodon_stage,omitempty"`
+	MastodonAPIVersion int          `json:"mastodon_api_version,omitempty"`
+	SignIn             []string     `json:"sign_in,omitempty"`
+	OAuth              *OAuthServer `json:"oauth,omitempty"`
 }
 
 // OAuthServer is where an OAuth-style sign-in goes. Endpoints are https
@@ -176,6 +192,10 @@ type Options struct {
 	// AllowPrivate lets this probe connect to non-public addresses (a server
 	// on the LAN, tests). Prober.AllowPrivate does the same for every probe.
 	AllowPrivate bool
+	// AlsoMastodon: once a Misskey host's sign-in is found, also probe its
+	// Mastodon API and record it as Server.Secondary (spec section 5). Off,
+	// a Misskey host with a sign-in is not sent Mastodon paths.
+	AlsoMastodon bool
 }
 
 // Prober runs the probes. Use New; the zero value is not usable.
@@ -297,6 +317,7 @@ func NormalizeHost(in string) (string, error) {
 //
 //	Misskey API + MiAuth      timeline, miauth
 //	Misskey API, no MiAuth    timeline, miauth, OAuth metadata
+//	  no sign-in found        ... then the Mastodon timeline [, /api/v2/instance]
 //	Mastodon API              timeline (404), timeline, OAuth metadata [, /api/v2/instance]
 //	IndieAuth / neither       timeline, timeline, home page [, IndieAuth metadata]
 //
@@ -307,7 +328,7 @@ func (p *Prober) Probe(ctx context.Context, host string, opts Options) (Server, 
 	if opts.AllowPrivate {
 		ctx = context.WithValue(ctx, allowKey{}, true)
 	}
-	rec, err := p.probe(ctx, host, nil, opts.NodeInfo, DefaultPolicy)
+	rec, err := p.probe(ctx, host, nil, opts.NodeInfo, opts.AlsoMastodon, DefaultPolicy)
 	return rec.Server, err
 }
 
@@ -320,33 +341,31 @@ func (p *Prober) now() time.Time {
 }
 
 // probe runs the decision probes (and NodeInfo when withNI) and builds the
-// next record from prev (nil: none).
-func (p *Prober) probe(ctx context.Context, host string, prev *Record, withNI bool, pol Policy) (Record, error) {
+// next record from prev (nil: none). alsoMastodon probes the Mastodon side
+// of a Misskey host with a sign-in (Server.Secondary).
+func (p *Prober) probe(ctx context.Context, host string, prev *Record, withNI, alsoMastodon bool, pol Policy) (Record, error) {
 	r := p.newRun(ctx, host)
 	s := Server{Host: host, Probes: map[string]string{}, CheckedAt: r.now}
 	var meta *oauthMeta
 	var v2 *v2Instance
 	var ia *OAuthServer
-	metaStep := func() {
-		r.step(s.Probes, ProbeOAuthMeta, func() string {
-			v, m := r.oauthMeta()
-			meta = m
-			return v
-		})
-	}
 	if r.step(s.Probes, ProbeMisskeyHTL, r.misskeyHTL) == Yes {
 		if r.step(s.Probes, ProbeMiAuth, r.miauth) != Yes {
-			metaStep()
+			r.metaStep(s.Probes, &meta)
+		}
+		signIn, _, open := misskeySignIn(host, s.Probes, meta)
+		switch {
+		case r.stopped || open:
+			// undetermined: the Mastodon side is not asked
+		case len(signIn) == 0:
+			// no usable sign-in: the Mastodon API may offer one (spec section 6)
+			r.mastodonSide(s.Probes, &meta, &v2)
+		case alsoMastodon:
+			r.secondary = true
+			r.mastodonSide(s.Probes, &meta, &v2)
 		}
 	} else if r.step(s.Probes, ProbeMastodonHTL, r.mastodonHTL) == Yes {
-		metaStep()
-		if s.Probes[ProbeOAuthMeta] != Yes {
-			r.step(s.Probes, ProbeV2Instance, func() string {
-				v, i := r.v2Instance()
-				v2 = i
-				return v
-			})
-		}
+		r.mastodonRest(s.Probes, &meta, &v2)
 	} else {
 		r.step(s.Probes, ProbeIndieAuth, func() string {
 			v, o := r.indieAuth()
@@ -354,11 +373,14 @@ func (p *Prober) probe(ctx context.Context, host string, prev *Record, withNI bo
 			return v
 		})
 	}
-	undetermined := decide(&s, meta, v2, ia)
+	// A back-off on the secondary side (r.secondary) leaves the decision as
+	// it is: no Secondary is recorded, and its probes show why.
+	secStopped := r.secondary && r.stopped
+	undetermined := decide(&s, meta, v2, ia, secStopped)
 	// A back-off during the decision probes leaves the answer open, even when
 	// an API was found (a Mastodon stage is a guess then). NodeInfo is not
 	// part of the decision, so a back-off there only delays NodeInfo.
-	undetermined = undetermined || r.stopped
+	undetermined = undetermined || (r.stopped && !r.secondary)
 
 	rec := Record{Server: s, FirstSeen: r.now}
 	if prev != nil {
@@ -394,42 +416,66 @@ func (p *Prober) probe(ctx context.Context, host string, prev *Record, withNI bo
 	return rec, nil
 }
 
+// metaStep reads the OAuth metadata into *meta.
+func (r *probeRun) metaStep(probes map[string]string, meta **oauthMeta) {
+	r.step(probes, ProbeOAuthMeta, func() string {
+		v, m := r.oauthMeta()
+		*meta = m
+		return v
+	})
+}
+
+// mastodonSide asks the Mastodon timeline of a Misskey host, and when it
+// answers, the rest of the Mastodon stages (mastodonRest).
+func (r *probeRun) mastodonSide(probes map[string]string, meta **oauthMeta, v2 **v2Instance) {
+	if r.step(probes, ProbeMastodonHTL, r.mastodonHTL) == Yes {
+		r.mastodonRest(probes, meta, v2)
+	}
+}
+
+// mastodonRest reads the stage of a host whose Mastodon timeline answered:
+// the OAuth metadata unless already read (by the Misskey side), and
+// /api/v2/instance when the metadata is not there.
+func (r *probeRun) mastodonRest(probes map[string]string, meta **oauthMeta, v2 **v2Instance) {
+	if _, ok := probes[ProbeOAuthMeta]; !ok {
+		r.metaStep(probes, meta)
+	}
+	if probes[ProbeOAuthMeta] != Yes {
+		r.step(probes, ProbeV2Instance, func() string {
+			v, i := r.v2Instance()
+			*v2 = i
+			return v
+		})
+	}
+}
+
 // decide picks the API and the sign-in method from the probe outcomes
 // (spec section 6). A host speaking both APIs is read through its native
-// Misskey API. It reports whether a missing answer may be a block.
-func decide(s *Server, meta *oauthMeta, v2 *v2Instance, ia *OAuthServer) bool {
+// Misskey API when that has a usable sign-in, and through its Mastodon API
+// otherwise. secStopped: the Mastodon side asked as Secondary was cut off.
+// It reports whether a missing answer may be a block.
+func decide(s *Server, meta *oauthMeta, v2 *v2Instance, ia *OAuthServer, secStopped bool) bool {
 	pr := s.Probes
 	switch {
 	case pr[ProbeMisskeyHTL] == Yes:
-		s.API = APIMisskey
-		switch {
-		case pr[ProbeMiAuth] == Yes:
-			s.SignIn = []string{AuthMiAuth}
-		case pr[ProbeOAuthMeta] == Yes && meta.pkce:
-			s.SignIn = []string{AuthMisskeyOAuth2} // IndieAuth style: PKCE is mandatory there
-			s.OAuth = meta.server(s.Host, false)
-			s.OAuth.External = s.OAuth.external(s.Host)
-		default:
-			return pr[ProbeMiAuth] == Unknown || pr[ProbeOAuthMeta] == Unknown
+		signIn, oauth, open := misskeySignIn(s.Host, pr, meta)
+		if len(signIn) == 0 && !open && pr[ProbeMastodonHTL] == Yes {
+			s.API, s.SignIn = APIMastodon, []string{AuthMastodonOAuth}
+			s.MastodonStage, s.OAuth, s.MastodonAPIVersion = mastodonStage(s.Host, pr, meta, v2)
+			s.Secondary = &Secondary{API: APIMisskey}
+			return false
+		}
+		s.API, s.SignIn, s.OAuth = APIMisskey, signIn, oauth
+		if len(signIn) == 0 {
+			return open || pr[ProbeMastodonHTL] == Unknown
+		}
+		if pr[ProbeMastodonHTL] == Yes && !secStopped {
+			s.Secondary = mastodonSecondary(s.Host, pr, meta, v2)
 		}
 	case pr[ProbeMastodonHTL] == Yes:
 		s.API = APIMastodon
 		s.SignIn = []string{AuthMastodonOAuth} // registration at the first sign-in confirms it
-		switch {
-		case pr[ProbeOAuthMeta] == Yes:
-			s.MastodonStage = StageMetadata
-			s.OAuth = meta.server(s.Host, true)
-			s.OAuth.External = s.OAuth.external(s.Host)
-		case pr[ProbeV2Instance] == Yes:
-			s.MastodonStage = StageV2
-			s.OAuth = convention(s.Host)
-		default:
-			s.MastodonStage = StageV1
-			s.OAuth = convention(s.Host)
-		}
-		if v2 != nil && v2.apiVersion > 0 {
-			s.MastodonAPIVersion = v2.apiVersion
-		}
+		s.MastodonStage, s.OAuth, s.MastodonAPIVersion = mastodonStage(s.Host, pr, meta, v2)
 	case pr[ProbeIndieAuth] == Yes:
 		s.SignIn = []string{AuthIndieAuth}
 		s.OAuth = ia
@@ -438,6 +484,81 @@ func decide(s *Server, meta *oauthMeta, v2 *v2Instance, ia *OAuthServer) bool {
 		return pr[ProbeMisskeyHTL] == Unknown || pr[ProbeMastodonHTL] == Unknown || pr[ProbeIndieAuth] == Unknown
 	}
 	return false
+}
+
+// misskeySignIn is the Misskey side's sign-in; open: it may be a block
+// (miauth or oauth_metadata unknown).
+func misskeySignIn(host string, pr map[string]string, meta *oauthMeta) ([]string, *OAuthServer, bool) {
+	switch {
+	case pr[ProbeMiAuth] == Yes:
+		return []string{AuthMiAuth}, nil, false
+	case pr[ProbeOAuthMeta] == Yes && meta != nil && meta.pkce:
+		o := meta.server(host, false) // IndieAuth style: PKCE is mandatory there
+		o.External = o.external(host)
+		return []string{AuthMisskeyOAuth2}, o, false
+	}
+	return nil, nil, pr[ProbeMiAuth] == Unknown || pr[ProbeOAuthMeta] == Unknown
+}
+
+// mastodonStage is the stage, the OAuth server and api_versions.mastodon of
+// a host whose Mastodon timeline answered.
+func mastodonStage(host string, pr map[string]string, meta *oauthMeta, v2 *v2Instance) (string, *OAuthServer, int) {
+	stage, o := StageV1, convention(host)
+	switch {
+	case pr[ProbeOAuthMeta] == Yes && meta != nil:
+		stage, o = StageMetadata, meta.server(host, true)
+		o.External = o.external(host)
+	case pr[ProbeV2Instance] == Yes:
+		stage = StageV2
+	}
+	n := 0
+	if v2 != nil && v2.apiVersion > 0 {
+		n = v2.apiVersion
+	}
+	return stage, o, n
+}
+
+func mastodonSecondary(host string, pr map[string]string, meta *oauthMeta, v2 *v2Instance) *Secondary {
+	sec := &Secondary{API: APIMastodon, SignIn: []string{AuthMastodonOAuth}}
+	sec.MastodonStage, sec.OAuth, sec.MastodonAPIVersion = mastodonStage(host, pr, meta, v2)
+	return sec
+}
+
+// addSecondary probes the Mastodon side of a recorded Misskey host with a
+// sign-in (Resolver.AlsoMastodon, spec section 8), without probing the
+// Misskey side again. Metadata the Misskey side read (misskey-oauth2) is
+// taken from the record, with the convention registration endpoint.
+func (p *Prober) addSecondary(ctx context.Context, rec *Record) error {
+	r := p.newRun(ctx, rec.Host)
+	r.secondary = true
+	pr := rec.Probes
+	if pr == nil {
+		pr = map[string]string{}
+		rec.Probes = pr
+	}
+	delete(pr, ProbeMastodonHTL)
+	delete(pr, ProbeV2Instance)
+	var meta *oauthMeta
+	if pr[ProbeOAuthMeta] == Yes && rec.Preferred() == AuthMisskeyOAuth2 && rec.OAuth != nil {
+		o := rec.OAuth
+		meta = &oauthMeta{auth: o.AuthorizationEndpoint, token: o.TokenEndpoint, scopes: o.Scopes, pkce: o.PKCES256}
+	} else {
+		delete(pr, ProbeOAuthMeta) // the Mastodon side's own, from an earlier try
+	}
+	var v2 *v2Instance
+	r.mastodonSide(pr, &meta, &v2)
+	if r.refused {
+		return ErrNonPublic
+	}
+	rec.Secondary = nil
+	if pr[ProbeMastodonHTL] == Yes && !r.stopped {
+		rec.Secondary = mastodonSecondary(rec.Host, pr, meta, v2)
+	}
+	if v2 != nil {
+		rec.Info = v2.addTo(rec.Info)
+	}
+	rec.SecondaryCheckedAt = r.now
+	return nil
 }
 
 // convention is the Mastodon OAuth paths, for a host without metadata.
@@ -459,6 +580,7 @@ type probeRun struct {
 	now        time.Time
 	stopped    bool
 	refused    bool
+	secondary  bool   // the Mastodon side of a Misskey host is being asked (Secondary)
 	lastReason string // the reason of the latest unknown answer
 	reason     string // the reason of the first unknown probe
 	redirectTo string

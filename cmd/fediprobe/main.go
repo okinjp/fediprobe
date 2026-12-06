@@ -5,6 +5,7 @@
 //	fediprobe -cache f.json host...           reuse fresh records, record new ones
 //	fediprobe -cache f.json -invalidate why host  report the record wrong, then resolve
 //	fediprobe -features host...               also ask for the features
+//	fediprobe -also-mastodon host...          also probe the Mastodon side of Misskey hosts
 //	fediprobe -allow-private host...          connect to non-public addresses too
 //	fediprobe -cache f.json -stats            hosts per software name and API
 //
@@ -30,6 +31,7 @@ func main() {
 	cache := flag.String("cache", "", "JSON file to keep the results in (store schema 1)")
 	invalidate := flag.String("invalidate", "", "with -cache: report the records wrong for this reason before resolving")
 	features := flag.Bool("features", false, "also ask for custom emoji and search")
+	alsoMastodon := flag.Bool("also-mastodon", false, "also probe the Mastodon API of Misskey hosts with a sign-in (secondary)")
 	allowPrivate := flag.Bool("allow-private", false, "connect to loopback, private and other non-public addresses too")
 	stats := flag.Bool("stats", false, "with -cache: print hosts per software name and API")
 	timeout := flag.Duration("timeout", 10*time.Second, "per-request timeout")
@@ -73,16 +75,17 @@ func main() {
 		return
 	}
 	if flag.NArg() == 0 || (*invalidate != "" && *cache == "") {
-		fmt.Fprintln(os.Stderr, "usage: fediprobe [-cache file.json [-invalidate reason]] [-features] [-allow-private] host... | fediprobe -cache file.json -stats")
+		fmt.Fprintln(os.Stderr, "usage: fediprobe [-cache file.json [-invalidate reason]] [-features] [-also-mastodon] [-allow-private] host... | fediprobe -cache file.json -stats")
 		os.Exit(2)
 	}
 	var r *fediprobe.Resolver
 	if *cache != "" {
 		r = fediprobe.NewResolver(p, &fediprobe.FileStore{Path: *cache})
+		r.AlsoMastodon = *alsoMastodon
 	}
 	status := 0
 	for _, in := range flag.Args() {
-		s, err := resolve(ctx, p, r, in, *invalidate, *features)
+		s, err := resolve(ctx, p, r, in, *invalidate, *features, *alsoMastodon)
 		switch {
 		case errors.Is(err, fediprobe.ErrNonPublic):
 			enc.Encode(map[string]string{"input": in, "error": "non_public"})
@@ -98,7 +101,7 @@ func main() {
 	os.Exit(status)
 }
 
-func resolve(ctx context.Context, p *fediprobe.Prober, r *fediprobe.Resolver, in, invalidate string, features bool) (fediprobe.Server, error) {
+func resolve(ctx context.Context, p *fediprobe.Prober, r *fediprobe.Resolver, in, invalidate string, features, alsoMastodon bool) (fediprobe.Server, error) {
 	if r != nil {
 		if invalidate != "" {
 			if err := r.Invalidate(ctx, in, invalidate); err != nil {
@@ -114,7 +117,7 @@ func resolve(ctx context.Context, p *fediprobe.Prober, r *fediprobe.Resolver, in
 	if err != nil {
 		return fediprobe.Server{}, err
 	}
-	s, err := p.Probe(ctx, host, fediprobe.Options{NodeInfo: true})
+	s, err := p.Probe(ctx, host, fediprobe.Options{NodeInfo: true, AlsoMastodon: alsoMastodon})
 	if err == nil && features {
 		s, err = p.Features(ctx, s)
 	}

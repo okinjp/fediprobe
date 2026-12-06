@@ -62,6 +62,31 @@ final class Policy
         return $f->checkedAt === null || $now->getTimestamp() - $f->checkedAt->getTimestamp() >= $this->undetermined;
     }
 
+    /**
+     * Whether the Mastodon side of a recorded Misskey host is asked now
+     * (Resolver's alsoMastodon; spec section 8): a Misskey record with a
+     * sign-in whose Mastodon timeline was never asked, or whose Mastodon side
+     * was cut off or blocked (mastodon_htl unknown, or yes without a
+     * secondary) $undetermined ago, counted from secondary_checked_at
+     * (null: checked_at).
+     */
+    public function secondaryDue(?Record $rec, \DateTimeImmutable $now): bool
+    {
+        $s = $rec?->server;
+        if ($s === null || $s->api !== Server::API_MISSKEY || $s->status !== Server::STATUS_OK || $s->signIn === []) {
+            return false;
+        }
+        $v = $s->probes[Server::PROBE_MASTODON_HTL] ?? null;
+        if ($v === null) {
+            return true;
+        }
+        if ($v === Server::NO || $s->secondary !== null) {
+            return false;
+        }
+        $at = $rec->secondaryCheckedAt ?? $s->checkedAt;
+        return $at === null || $now->getTimestamp() - $at->getTimestamp() >= $this->undetermined;
+    }
+
     /** How long a NodeInfo document is kept, given its Cache-Control. */
     public function documentTTL(string $cacheControl): int
     {

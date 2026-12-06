@@ -20,6 +20,8 @@ final class Record
         public string $invalidated = '',
         public ?\DateTimeImmutable $invalidatedAt = null,
         ?NodeInfoCache $nodeInfo = null,
+        /** when the Mastodon side alone was asked after the probe (null: with the probe, at checked_at) */
+        public ?\DateTimeImmutable $secondaryCheckedAt = null,
     ) {
         $this->nodeInfo = $nodeInfo ?? new NodeInfoCache();
     }
@@ -32,6 +34,9 @@ final class Record
         $a = $s->toArray();
         if ($this->firstSeen !== null) {
             $a['first_seen'] = Time::format($this->firstSeen);
+        }
+        if ($this->secondaryCheckedAt !== null) {
+            $a['secondary_checked_at'] = Time::format($this->secondaryCheckedAt);
         }
         if ($this->invalidated !== '') {
             $a['invalidated'] = $this->invalidated;
@@ -52,7 +57,8 @@ final class Record
         $s->cached = false;
         $a = Json::arr($a) ?? [];
         return new self($s, Time::parse($a['first_seen'] ?? null), Json::str($a['invalidated'] ?? null),
-            Time::parse($a['invalidated_at'] ?? null), NodeInfoCache::fromArray($a['nodeinfo_cache'] ?? null));
+            Time::parse($a['invalidated_at'] ?? null), NodeInfoCache::fromArray($a['nodeinfo_cache'] ?? null),
+            Time::parse($a['secondary_checked_at'] ?? null));
     }
 
     /** A deep copy. */

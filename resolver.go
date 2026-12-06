@@ -11,6 +11,10 @@ import (
 type Record struct {
 	Server
 	FirstSeen time.Time `json:"first_seen,omitzero"`
+	// SecondaryCheckedAt is when the Mastodon side alone was asked after the
+	// record was probed (Resolver.AlsoMastodon); zero: with the probe, at
+	// CheckedAt.
+	SecondaryCheckedAt time.Time `json:"secondary_checked_at,omitzero"`
 	// Invalidated is the app's report that the record was wrong (Invalidate).
 	Invalidated   string        `json:"invalidated,omitempty"`
 	InvalidatedAt time.Time     `json:"invalidated_at,omitzero"`
@@ -38,6 +42,12 @@ type Resolver struct {
 	Store  Store
 	Policy Policy
 	Now    func() time.Time // nil: time.Now
+	// AlsoMastodon also probes the Mastodon side of Misskey hosts with a
+	// sign-in (Options.AlsoMastodon). A record kept without it gets the
+	// Mastodon side added on the next Resolve, without probing the Misskey
+	// side again (Policy.SecondaryDue). Set it before use. Off, records are
+	// returned as they are, with or without a Secondary.
+	AlsoMastodon bool
 
 	mu       sync.Mutex
 	inflight map[string]*flight
@@ -159,7 +169,8 @@ func (r *Resolver) resolve(ctx context.Context, host string) (Server, error) {
 	}
 	now := r.now()
 	probe, withNI := r.Policy.Due(rec, now)
-	if !probe && !withNI {
+	addSec := !probe && r.AlsoMastodon && r.Policy.SecondaryDue(rec, now)
+	if !probe && !withNI && !addSec {
 		s := rec.Server
 		s.Cached = true
 		return s, nil
@@ -168,18 +179,26 @@ func (r *Resolver) resolve(ctx context.Context, host string) (Server, error) {
 	p.Now = func() time.Time { return now }
 	if !probe {
 		next := rec.clone()
-		run := p.newRun(ctx, host)
-		changed := run.nodeInfo(&next, rec, r.Policy)
-		if run.refused {
-			return Server{}, ErrNonPublic
+		changed := false
+		if withNI {
+			run := p.newRun(ctx, host)
+			changed = run.nodeInfo(&next, rec, r.Policy)
+			if run.refused {
+				return Server{}, ErrNonPublic
+			}
 		}
 		if !changed {
+			if addSec {
+				if err := p.addSecondary(ctx, &next); err != nil {
+					return Server{}, err
+				}
+			}
 			next.Cached = false
 			return next.Server, r.Store.Put(ctx, next)
 		}
 		rec, withNI = &next, false // the software changed: probe again
 	}
-	next, err := p.probe(ctx, host, rec, withNI, r.Policy)
+	next, err := p.probe(ctx, host, rec, withNI, r.AlsoMastodon, r.Policy)
 	if err != nil {
 		return Server{}, err
 	}

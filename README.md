@@ -4,7 +4,7 @@ Fediverse サーバーが話す API(Misskey / Mastodon)とログイン方式(MiA
 
 ## 仕様と実装
 
-判定フローは [spec/SPEC.md](spec/SPEC.md) と、言語に依らないテストデータ(`spec/vectors/*.json`: サーバーの応答と期待する判定・リクエスト順、`spec/hosts.json`、`spec/inputs.json`、`spec/addresses.json`、`spec/policy.json`、`spec/store.json`)で定義する。各実装は同じデータをテストで通す。食い違ったときはデータが正。公開 API は [docs/API.md](docs/API.md)。
+判定フローは [spec/SPEC.md](spec/SPEC.md) と、言語に依らないテストデータ(`spec/vectors/*.json`: サーバーの応答と期待する判定・リクエスト順、`spec/hosts.json`、`spec/inputs.json`、`spec/addresses.json`、`spec/policy.json`、`spec/store.json`、`spec/webfinger.json`)で定義する。各実装は同じデータをテストで通す。食い違ったときはデータが正。公開 API は [docs/API.md](docs/API.md)。
 
 | 実装 | 場所 | テスト |
 |---|---|---|
@@ -23,10 +23,11 @@ Fediverse サーバーが話す API(Misskey / Mastodon)とログイン方式(MiA
 |---|---|
 | Misskey API + MiAuth | `POST /api/notes/timeline`(limit 1、トークンなし)、`POST /api/miauth/{uuid}/check` の 2 本 |
 | Misskey API、MiAuth なし | 上 + `/.well-known/oauth-authorization-server` の 3 本 |
+| Misskey API、サインイン方式なし | 上 + `GET /api/v1/timelines/home` の 4 本。答えれば Mastodon で判定(メタデータが無ければ + `GET /api/v2/instance`) |
 | Mastodon API | Misskey timeline(404)、`GET /api/v1/timelines/home`、OAuth メタデータの 3 本。メタデータが無ければ + `GET /api/v2/instance` |
 | IndieAuth / どちらでもない | timeline 2 本 + ホームページ `GET /`(先頭 64 KiB。IndieAuth メタデータがあれば + 1 本。別ホストのメタデータも同じ制限で 1 回だけ取る) |
 
-- Mastodon のアプリ登録(`POST /api/v1/apps`)は probe しない。最初のログイン時の登録がその確認になる。Misskey と分かったサーバーには Mastodon のパスを投げない
+- Mastodon のアプリ登録(`POST /api/v1/apps`)は probe しない。最初のログイン時の登録がその確認になる。Misskey でサインイン方式が分かったサーバーには、既定では Mastodon のパスを投げない(`AlsoMastodon` を付けたときだけ、Mastodon 側も調べて `secondary` に記録する。Seiran・Firefish など両 API を話す実装向け)
 - NodeInfo は求められたときだけ最後に読む。Resolver では文書を 1 日(`Cache-Control: max-age` が長ければ最長 7 日)、`/.well-known/nodeinfo` を max-age(既定・上限 7 日)のあいだ再利用し、ETag / Last-Modified があれば条件付きで取る。失敗したら 1 時間は取り直さない
 - 機能(絵文字・検索)は求められたときだけ 2 本。結果は次の再 probe まで再利用する(`unknown` を含むときは 1 時間で問い合わせ直す)
 - 認可・トークンのエンドポイントは https なら別ホストでも採用し(独自ドメインの Micro.blog、別ホストの認可基盤)、そのときは `oauth.external: true` を付ける
@@ -69,6 +70,9 @@ func main() {
 		fmt.Println(s.OAuth.AuthorizationEndpoint, s.OAuth.TokenEndpoint, s.OAuth.RegistrationEndpoint, s.OAuth.PKCES256)
 	}
 
+	// acct 入力でアカウントのドメインとサーバーが違うかもしれないなら(任意):
+	//   host, err := p.LookupAccountHost(ctx, in.Username, in.Host) // WebFinger。分からなければ in.Host のまま
+	// Misskey 系でも Mastodon 側が要るなら: r.AlsoMastodon = true(使う前に)→ s.Secondary
 	// ログインが記録と食い違ったら: r.Invalidate(ctx, in.Host, "token endpoint 404")
 	// 機能も要るなら: s, err = r.Features(ctx, in.Host) → s.Features.CustomEmoji, s.Features.Search
 }
@@ -94,6 +98,7 @@ if ($s->oauth !== null) {
     echo $s->oauth->authorizationEndpoint, ' ', $s->oauth->tokenEndpoint, ' ', $s->oauth->pkceS256 ? 'PKCE' : '', "\n";
 }
 // $r->invalidate($s->host, 'token endpoint 404'); $r->features($s->host)->features
+// WebFinger(任意): $p->lookupAccountHost('user', 'example.social')。Mastodon 側も: new Resolver($p, $store, new Policy(), null, true)
 ```
 
 PHP の `FileStore` は Go と同じ JSON 形式(schema 1)で、ファイルロックをかけて読み書きする。`Store`(Go: Get / Put、PHP: get / put / list)を実装すれば DB に置ける。共有キャッシュの外部サービスにする場合も、このモジュールに HTTP を被せて共有の `Store` を持たせるだけでよい。
@@ -107,7 +112,7 @@ fediprobe -features si.okin-jp.net           # カスタム絵文字と検索の
 fediprobe -cache servers.json -stats         # 実装名 × API ごとのホスト数
 ```
 
-フラグは他に `-invalidate 理由`(`-cache` と併用)、`-allow-private`、`-timeout`。詳しくは [docs/API.md](docs/API.md)。
+フラグは他に `-invalidate 理由`(`-cache` と併用)、`-also-mastodon`、`-allow-private`、`-timeout`。詳しくは [docs/API.md](docs/API.md)。
 
 ## 探索コマンド(fediprobe-discover)
 

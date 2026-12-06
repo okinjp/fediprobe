@@ -3,7 +3,7 @@
 //   php tests/run.php
 declare(strict_types=1);
 
-use Fediprobe\{CurlTransport, FileStore, Host, Input, Json, MemoryStore, NetworkError, NodeInfoCache, NonPublic, Policy, Prober, Record, Resolver, Response, Server, StoreFile, Time, Transport};
+use Fediprobe\{AccountHostTemporary, AccountHostUnknown, CurlTransport, FileStore, Host, Input, Json, MemoryStore, NetworkError, NodeInfoCache, NonPublic, Policy, Prober, Record, Resolver, Response, Server, StoreFile, Time, Transport};
 
 spl_autoload_register(function (string $c): void {
     if (str_starts_with($c, 'Fediprobe\\')) {
@@ -150,6 +150,7 @@ function runVector(array $v, string $host, Prober $prober, callable $got, callab
     $e = json_decode(str_replace('{host}', $host, json_encode($v['expect'], Json::FLAGS)), true);
     $now = Time::parse($v['now'] ?? VECTOR_NOW);
     $features = !empty($v['options']['features']);
+    $also = !empty($v['options']['also_mastodon']);
     $store = null;
     $err = null;
     $s = null;
@@ -159,10 +160,10 @@ function runVector(array $v, string $host, Prober $prober, callable $got, callab
             $prev->server->host = $host;
             $store = new MemoryStore();
             $store->put($prev);
-            $r = new Resolver($prober, $store, new Policy(), fn () => $now);
+            $r = new Resolver($prober, $store, new Policy(), fn () => $now, $also);
             $s = $features ? $r->features($host) : $r->resolve($host);
         } else {
-            $s = $prober->probe($host, !empty($v['options']['nodeinfo']));
+            $s = $prober->probe($host, !empty($v['options']['nodeinfo']), $also);
             if ($features) {
                 $s = $prober->features($s);
             }
@@ -207,6 +208,8 @@ function runVector(array $v, string $host, Prober $prober, callable $got, callab
             check(ksortDeep($a[$k] ?? null) === ksortDeep($e[$k]), "$n: $k = " . json_encode($a[$k] ?? null, Json::FLAGS) . ', want ' . json_encode($e[$k], Json::FLAGS));
         }
     }
+    // secondary is always compared: not written, there is none
+    check(ksortDeep($a['secondary'] ?? null) === ksortDeep($e['secondary'] ?? null), "$n: secondary = " . json_encode($a['secondary'] ?? null, Json::FLAGS) . ', want ' . json_encode($e['secondary'] ?? null, Json::FLAGS));
     check($features === array_key_exists('features', $e), "$n: features expected with options.features only");
     if (isset($e['record'])) {
         $rec = $store?->get($host);
@@ -262,6 +265,33 @@ proc_terminate($proc);
 proc_close($proc);
 array_map('unlink', glob("$state/*"));
 rmdir($state);
+
+// 2b. spec/webfinger.json: lookupAccountHost, in-process
+$wf = spec('webfinger.json');
+check(count($wf['cases']) > 0, 'webfinger cases found');
+foreach ($wf['cases'] as $c) {
+    $c = json_decode(str_replace('{host}', 'vector.example:8443', json_encode($c, Json::FLAGS)), true);
+    $t = new VectorTransport($c);
+    $p = new Prober($t, 'fediprobe-test');
+    $host = $kind = '';
+    try {
+        $host = $p->lookupAccountHost($c['user'], $c['domain']);
+    } catch (NonPublic) {
+        $kind = 'non_public';
+    } catch (AccountHostUnknown) {
+        $kind = 'unknown';
+    } catch (AccountHostTemporary) {
+        $kind = 'temporary';
+    } catch (InvalidArgumentException) {
+        $kind = 'invalid';
+    }
+    $e = $c['expect'];
+    check($host === ($e['host'] ?? '') && $kind === ($e['error'] ?? ''), "webfinger {$c['name']}: got " . json_encode([$host, $kind]) . ', want ' . json_encode([$e['host'] ?? '', $e['error'] ?? '']));
+    check($t->got === $e['requests'], "webfinger {$c['name']}: requests = " . json_encode($t->got) . ', want ' . json_encode($e['requests']));
+    foreach ($t->headers as $k => $h) {
+        check(($h['Accept'] ?? '') === 'application/jrd+json, application/json' && ($h['User-Agent'] ?? '') === 'fediprobe-test', "webfinger {$c['name']}: headers of $k");
+    }
+}
 
 // 3. the default CurlTransport refuses loopback without a request
 try {

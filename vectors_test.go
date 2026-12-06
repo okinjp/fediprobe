@@ -41,6 +41,7 @@ type vector struct {
 		NodeInfo     bool `json:"nodeinfo"`
 		Features     bool `json:"features"`
 		AllowPrivate bool `json:"allow_private"`
+		AlsoMastodon bool `json:"also_mastodon"`
 	} `json:"options"`
 	PrivateAddress bool                   `json:"private_address"`
 	PrivateHosts   []string               `json:"private_hosts"`
@@ -66,6 +67,7 @@ type vecExpect struct {
 	Software           string                       `json:"software"`
 	Version            string                       `json:"version"`
 	OAuth              json.RawMessage              `json:"oauth"`
+	Secondary          json.RawMessage              `json:"secondary"`
 	Info               json.RawMessage              `json:"info"`
 	Features           json.RawMessage              `json:"features"`
 	Record             json.RawMessage              `json:"record"`
@@ -211,13 +213,14 @@ func runVector(t *testing.T, v vector) {
 		_ = st.Put(ctx, prev)
 		r := NewResolver(p, st)
 		r.Now = p.Now
+		r.AlsoMastodon = v.Options.AlsoMastodon
 		if v.Options.Features {
 			s, err = r.Features(ctx, host)
 		} else {
 			s, err = r.Resolve(ctx, host)
 		}
 	} else {
-		s, err = p.Probe(ctx, host, Options{NodeInfo: v.Options.NodeInfo})
+		s, err = p.Probe(ctx, host, Options{NodeInfo: v.Options.NodeInfo, AlsoMastodon: v.Options.AlsoMastodon})
 		if err == nil && v.Options.Features {
 			s, err = p.Features(ctx, s)
 		}
@@ -250,7 +253,7 @@ func runVector(t *testing.T, v vector) {
 		Cached: s.Cached, Software: name, Version: ver,
 	}
 	wantE := e
-	wantE.OAuth, wantE.Info, wantE.Features, wantE.Record, wantE.Probes, wantE.Requests, wantE.RequestHeaders, wantE.Error = nil, nil, nil, nil, nil, nil, nil, ""
+	wantE.OAuth, wantE.Secondary, wantE.Info, wantE.Features, wantE.Record, wantE.Probes, wantE.Requests, wantE.RequestHeaders, wantE.Error = nil, nil, nil, nil, nil, nil, nil, nil, ""
 	if !reflect.DeepEqual(gotE, wantE) {
 		t.Errorf("got  %+v\nwant %+v", gotE, wantE)
 	}
@@ -273,6 +276,15 @@ func runVector(t *testing.T, v vector) {
 		}
 	}
 	compare("oauth", s.OAuth, e.OAuth, false)
+	// secondary is always compared: not written, there is none
+	if e.Secondary == nil {
+		if s.Secondary != nil {
+			b, _ := json.Marshal(s.Secondary)
+			t.Errorf("secondary = %s, want none", b)
+		}
+	} else {
+		compare("secondary", s.Secondary, e.Secondary, false)
+	}
 	compare("info", s.Info, e.Info, false)
 	compare("features", s.Features, e.Features, false)
 	if v.Options.Features == (e.Features == nil) {

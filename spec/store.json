@@ -142,6 +142,69 @@
           "expires_at": "2026-12-13T00:00:00Z"
         }
       }
+    },
+    "seiran.example": {
+      "host": "seiran.example",
+      "status": "ok",
+      "api": "misskey",
+      "sign_in": [
+        "miauth"
+      ],
+      "secondary": {
+        "api": "mastodon",
+        "mastodon_stage": "metadata",
+        "sign_in": [
+          "mastodon-oauth"
+        ],
+        "oauth": {
+          "source": "metadata",
+          "authorization_endpoint": "https://seiran.example/oauth/authorize",
+          "token_endpoint": "https://seiran.example/oauth/token",
+          "registration_endpoint": "https://seiran.example/api/v1/apps",
+          "scopes": [
+            "read",
+            "write"
+          ],
+          "pkce_s256": true
+        }
+      },
+      "probes": {
+        "mastodon_htl": "yes",
+        "miauth": "yes",
+        "misskey_htl": "yes",
+        "oauth_metadata": "yes"
+      },
+      "checked_at": "2026-12-05T00:00:00Z",
+      "first_seen": "2026-12-05T00:00:00Z",
+      "secondary_checked_at": "2026-12-06T00:00:00Z"
+    },
+    "switched.example": {
+      "host": "switched.example",
+      "status": "ok",
+      "api": "mastodon",
+      "mastodon_stage": "v1",
+      "sign_in": [
+        "mastodon-oauth"
+      ],
+      "oauth": {
+        "source": "convention",
+        "authorization_endpoint": "https://switched.example/oauth/authorize",
+        "token_endpoint": "https://switched.example/oauth/token",
+        "registration_endpoint": "https://switched.example/api/v1/apps",
+        "pkce_s256": false
+      },
+      "secondary": {
+        "api": "misskey"
+      },
+      "probes": {
+        "mastodon_htl": "yes",
+        "miauth": "no",
+        "misskey_htl": "yes",
+        "oauth_metadata": "no",
+        "v2_instance": "no"
+      },
+      "checked_at": "2026-12-06T00:00:00Z",
+      "first_seen": "2026-12-06T00:00:00Z"
     }
   }
 }

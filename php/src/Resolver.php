@@ -22,6 +22,13 @@ final class Resolver
         private readonly Store $store,
         private readonly Policy $policy = new Policy(),
         ?callable $now = null,
+        /**
+         * also probe the Mastodon side of Misskey hosts with a sign-in
+         * (Prober::probe's $alsoMastodon); a record kept without it gets the
+         * Mastodon side added on the next resolve (Policy::secondaryDue).
+         * Off, records are returned as they are.
+         */
+        private readonly bool $alsoMastodon = false,
     ) {
         $this->now = \Closure::fromCallable($now ?? fn () => new \DateTimeImmutable());
     }
@@ -95,20 +102,24 @@ final class Resolver
         $rec = $this->store->get($host);
         $now = $this->now();
         [$probe, $withNI] = $this->policy->due($rec, $now);
-        if (!$probe && !$withNI) {
+        $addSec = !$probe && $this->alsoMastodon && $this->policy->secondaryDue($rec, $now);
+        if (!$probe && !$withNI && !$addSec) {
             $s = $rec->server;
             $s->cached = true;
             return $s;
         }
         if (!$probe) {
             $next = $rec->copy();
-            if (!$this->prober->refreshNodeInfo($next, $rec, $this->policy, $now)) {
+            if (!$withNI || !$this->prober->refreshNodeInfo($next, $rec, $this->policy, $now)) {
+                if ($addSec) {
+                    $this->prober->addSecondary($next, $now);
+                }
                 $this->store->put($next);
                 return $next->server;
             }
             [$rec, $withNI] = [$next, false]; // the software changed: probe again
         }
-        $next = $this->prober->probeRecord($host, $rec, $withNI, $this->policy, $now);
+        $next = $this->prober->probeRecord($host, $rec, $withNI, $this->policy, $now, $this->alsoMastodon);
         $this->store->put($next);
         return $next->server;
     }

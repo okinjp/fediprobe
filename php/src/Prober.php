@@ -21,6 +21,8 @@ final class Prober
     private string $lastReason = '';
     private string $reason = '';
     private string $redirectTo = '';
+    /** the Mastodon side of a Misskey host is being asked (secondary) */
+    private bool $secondary = false;
     private \DateTimeImmutable $now;
 
     /** @var \Closure():\DateTimeImmutable */
@@ -42,13 +44,15 @@ final class Prober
 
     /**
      * Probes $host (already normalized, Host::normalize) and decides API and
-     * sign-in; NodeInfo is read last when $nodeInfo.
+     * sign-in; NodeInfo is read last when $nodeInfo. $alsoMastodon: once a
+     * Misskey host's sign-in is found, also probe its Mastodon API and record
+     * it as the secondary (spec section 5).
      *
      * @throws NonPublic the host has no address that may be contacted
      */
-    public function probe(string $host, bool $nodeInfo = false): Server
+    public function probe(string $host, bool $nodeInfo = false, bool $alsoMastodon = false): Server
     {
-        return $this->probeRecord($host, null, $nodeInfo, new Policy(), Time::utc(($this->clock)()))->server;
+        return $this->probeRecord($host, null, $nodeInfo, new Policy(), Time::utc(($this->clock)()), $alsoMastodon)->server;
     }
 
     /**
@@ -110,44 +114,125 @@ final class Prober
     }
 
     /**
+     * Asks WebFinger which server hosts the account $user@$domain (spec
+     * section 1): a domain may delegate to another host (Mastodon's
+     * LOCAL_DOMAIN and WEB_DOMAIN). A separate step from Resolver::resolve,
+     * for an acct input; the returned host (normalized) is what to resolve.
+     * Requests go under the limits of spec section 2; a redirect to an https
+     * URL is followed once. Nothing is cached.
+     *
+     * @throws \InvalidArgumentException an invalid user or domain
+     * @throws NonPublic|AccountHostUnknown|AccountHostTemporary
+     */
+    public function lookupAccountHost(string $user, string $domain): string
+    {
+        $dom = Host::normalize($domain);
+        if ($user === '' || preg_match('#[@/?\#\s]#u', $user)) {
+            throw new \InvalidArgumentException('fediprobe: not a user name: ' . $user);
+        }
+        $this->begin($dom, Time::utc(($this->clock)()));
+        $o = ['accept' => 'application/jrd+json, application/json'];
+        $user = preg_replace_callback('/[^A-Za-z0-9._~-]/', fn ($m) => sprintf('%%%02X', ord($m[0])), $user);
+        $r = $this->request('GET', '/.well-known/webfinger?resource=acct:' . $user . '@' . $dom, $o);
+        if ($this->refused) {
+            throw new NonPublic('fediprobe: non-public address: ' . $dom);
+        }
+        if ($r['st'] >= 300 && $r['st'] < 400 && !$this->stopped) {
+            $loc = $r['h']('location');
+            if (!self::isHTTPS($loc)) {
+                throw new AccountHostUnknown('fediprobe: account host not known: redirect to ' . $loc);
+            }
+            $hash = strpos($loc, '#');
+            $r = $this->request('GET', $hash === false ? $loc : substr($loc, 0, $hash), $o + ['other' => true]);
+            if ($r['refused']) {
+                throw new NonPublic('fediprobe: non-public address: ' . $loc);
+            }
+            if ($r['st'] >= 300 && $r['st'] < 400 && !$this->stopped) {
+                throw new AccountHostUnknown('fediprobe: account host not known: a second redirect');
+            }
+        }
+        if ($this->stopped) {
+            throw new AccountHostTemporary($this->lastReason);
+        }
+        if ($r['out'] !== '' || $r['st'] !== 200) {
+            throw new AccountHostUnknown('fediprobe: account host not known: status ' . $r['st']);
+        }
+        $links = Json::arr($r['v'])['links'] ?? null;
+        foreach (is_array($links) && array_is_list($links) ? $links : [] as $l) {
+            $l = Json::arr($l);
+            if (Json::str($l['rel'] ?? null) !== 'self' || !self::activityType(Json::str($l['type'] ?? null))) {
+                continue;
+            }
+            $h = OAuthServer::httpsHost(Json::str($l['href'] ?? null));
+            if ($h !== null) {
+                return $h;
+            }
+        }
+        throw new AccountHostUnknown('fediprobe: account host not known: no https self link');
+    }
+
+    /** application/activity+json, or application/ld+json with the ActivityStreams profile. */
+    private static function activityType(string $t): bool
+    {
+        $parts = explode(';', $t);
+        $mt = self::mediaType($t);
+        if ($mt === 'application/activity+json') {
+            return true;
+        }
+        if ($mt !== 'application/ld+json') {
+            return false;
+        }
+        foreach (array_slice($parts, 1) as $p) {
+            $kv = explode('=', $p, 2);
+            if (count($kv) === 2 && strtolower(trim($kv[0])) === 'profile') {
+                $v = trim($kv[1]);
+                if (strlen($v) >= 2 && $v[0] === '"' && $v[-1] === '"') {
+                    $v = substr($v, 1, -1);
+                }
+                return $v === 'https://www.w3.org/ns/activitystreams';
+            }
+        }
+        return false;
+    }
+
+    /**
      * @internal Runs the decision probes (and NodeInfo when $withNI) and builds
      * the next record from $prev. Resolver's part.
      * @throws NonPublic
      */
-    public function probeRecord(string $host, ?Record $prev, bool $withNI, Policy $pol, \DateTimeImmutable $now): Record
+    public function probeRecord(string $host, ?Record $prev, bool $withNI, Policy $pol, \DateTimeImmutable $now, bool $alsoMastodon = false): Record
     {
         $this->begin($host, $now);
         $s = new Server($host);
         $s->checkedAt = $this->now;
         $meta = $v2 = $ia = null;
-        $metaStep = function () use ($s, &$meta): void {
-            $this->step($s, Server::PROBE_OAUTH_META, function () use (&$meta): string {
-                [$v, $meta] = $this->oauthMeta();
-                return $v;
-            });
-        };
         if ($this->step($s, Server::PROBE_MISSKEY_HTL, fn () => $this->misskeyHTL()) === Server::YES) {
             if ($this->step($s, Server::PROBE_MIAUTH, fn () => $this->miauth()) !== Server::YES) {
-                $metaStep();
+                $this->metaStep($s, $meta);
+            }
+            [$signIn, , $open] = self::misskeySignIn($host, $s->probes, $meta);
+            if ($this->stopped || $open) {
+                // undetermined: the Mastodon side is not asked
+            } elseif ($signIn === []) {
+                $this->mastodonSide($s, $meta, $v2); // no usable sign-in: the Mastodon API may offer one
+            } elseif ($alsoMastodon) {
+                $this->secondary = true;
+                $this->mastodonSide($s, $meta, $v2);
             }
         } elseif ($this->step($s, Server::PROBE_MASTODON_HTL, fn () => $this->mastodonHTL()) === Server::YES) {
-            $metaStep();
-            if (($s->probes[Server::PROBE_OAUTH_META] ?? '') !== Server::YES) {
-                $this->step($s, Server::PROBE_V2_INSTANCE, function () use (&$v2): string {
-                    [$v, $v2] = $this->v2Instance();
-                    return $v;
-                });
-            }
+            $this->mastodonRest($s, $meta, $v2);
         } else {
             $this->step($s, Server::PROBE_INDIEAUTH, function () use (&$ia): string {
                 [$v, $ia] = $this->indieAuth();
                 return $v;
             });
         }
-        $undetermined = self::decide($s, $meta, $v2, $ia);
+        // A back-off on the secondary side leaves the decision as it is: no
+        // secondary is recorded, and its probes show why.
+        $undetermined = self::decide($s, $meta, $v2, $ia, $this->secondary && $this->stopped);
         // A back-off during the decision probes leaves the answer open, even when
         // an API was found. NodeInfo is not part of the decision.
-        $undetermined = $undetermined || $this->stopped;
+        $undetermined = $undetermined || ($this->stopped && !$this->secondary);
 
         $rec = new Record($s, $this->now);
         if ($prev !== null) {
@@ -196,35 +281,102 @@ final class Prober
         return $changed;
     }
 
-    /** Picks the API and the sign-in method (spec section 6); whether a missing answer may be a block. */
-    private static function decide(Server $s, ?array $meta, ?array $v2, ?OAuthServer $ia): bool
+    /**
+     * @internal Probes the Mastodon side of a recorded Misskey host with a
+     * sign-in into $rec (Resolver's alsoMastodon, spec section 8), without
+     * probing the Misskey side again. Metadata the Misskey side read
+     * (misskey-oauth2) is taken from the record, with the convention
+     * registration endpoint.
+     * @throws NonPublic
+     */
+    public function addSecondary(Record $rec, \DateTimeImmutable $now): void
+    {
+        $s = $rec->server;
+        $this->begin($s->host, $now);
+        $this->secondary = true;
+        unset($s->probes[Server::PROBE_MASTODON_HTL], $s->probes[Server::PROBE_V2_INSTANCE]);
+        $meta = $v2 = null;
+        if (($s->probes[Server::PROBE_OAUTH_META] ?? '') === Server::YES && $s->preferred() === Server::AUTH_MISSKEY_OAUTH2 && $s->oauth !== null) {
+            $o = $s->oauth;
+            $meta = ['auth' => $o->authorizationEndpoint, 'token' => $o->tokenEndpoint, 'apps' => '', 'scopes' => $o->scopes, 'pkce' => $o->pkceS256];
+        } else {
+            unset($s->probes[Server::PROBE_OAUTH_META]); // the Mastodon side's own, from an earlier try
+        }
+        $this->mastodonSide($s, $meta, $v2);
+        if ($this->refused) {
+            throw new NonPublic('fediprobe: non-public address: ' . $s->host);
+        }
+        $s->secondary = null;
+        if (($s->probes[Server::PROBE_MASTODON_HTL] ?? '') === Server::YES && !$this->stopped) {
+            $s->secondary = self::mastodonSecondary($s->host, $s->probes, $meta, $v2);
+        }
+        if ($v2 !== null) {
+            $s->info = self::addV2($s->info, $v2);
+        }
+        $rec->secondaryCheckedAt = $this->now;
+    }
+
+    private function metaStep(Server $s, ?array &$meta): void
+    {
+        $this->step($s, Server::PROBE_OAUTH_META, function () use (&$meta): string {
+            [$v, $meta] = $this->oauthMeta();
+            return $v;
+        });
+    }
+
+    /** The Mastodon timeline of a Misskey host, and when it answers, the rest of the stages. */
+    private function mastodonSide(Server $s, ?array &$meta, ?array &$v2): void
+    {
+        if ($this->step($s, Server::PROBE_MASTODON_HTL, fn () => $this->mastodonHTL()) === Server::YES) {
+            $this->mastodonRest($s, $meta, $v2);
+        }
+    }
+
+    /** The OAuth metadata unless already read (by the Misskey side), and /api/v2/instance without it. */
+    private function mastodonRest(Server $s, ?array &$meta, ?array &$v2): void
+    {
+        if (!isset($s->probes[Server::PROBE_OAUTH_META])) {
+            $this->metaStep($s, $meta);
+        }
+        if (($s->probes[Server::PROBE_OAUTH_META] ?? '') !== Server::YES) {
+            $this->step($s, Server::PROBE_V2_INSTANCE, function () use (&$v2): string {
+                [$v, $v2] = $this->v2Instance();
+                return $v;
+            });
+        }
+    }
+
+    /**
+     * Picks the API and the sign-in method (spec section 6): a host speaking
+     * both APIs is read through its native Misskey API when that has a usable
+     * sign-in, and through its Mastodon API otherwise. Returns whether a
+     * missing answer may be a block.
+     */
+    private static function decide(Server $s, ?array $meta, ?array $v2, ?OAuthServer $ia, bool $secStopped): bool
     {
         $p = fn (string $k) => $s->probes[$k] ?? '';
         if ($p(Server::PROBE_MISSKEY_HTL) === Server::YES) {
+            [$signIn, $oauth, $open] = self::misskeySignIn($s->host, $s->probes, $meta);
+            if ($signIn === [] && !$open && $p(Server::PROBE_MASTODON_HTL) === Server::YES) {
+                $s->api = Server::API_MASTODON;
+                $s->signIn = [Server::AUTH_MASTODON_OAUTH];
+                [$s->mastodonStage, $s->oauth, $s->mastodonApiVersion] = self::mastodonStage($s->host, $s->probes, $meta, $v2);
+                $s->secondary = new Secondary(Server::API_MISSKEY);
+                return false;
+            }
             $s->api = Server::API_MISSKEY;
-            if ($p(Server::PROBE_MIAUTH) === Server::YES) {
-                $s->signIn = [Server::AUTH_MIAUTH];
-            } elseif ($p(Server::PROBE_OAUTH_META) === Server::YES && $meta['pkce']) {
-                $s->signIn = [Server::AUTH_MISSKEY_OAUTH2]; // PKCE is mandatory there
-                $s->oauth = self::metaServer($s->host, $meta, false);
-                $s->oauth->external = $s->oauth->isExternal($s->host);
-            } else {
-                return $p(Server::PROBE_MIAUTH) === Server::UNKNOWN || $p(Server::PROBE_OAUTH_META) === Server::UNKNOWN;
+            $s->signIn = $signIn;
+            $s->oauth = $oauth;
+            if ($signIn === []) {
+                return $open || $p(Server::PROBE_MASTODON_HTL) === Server::UNKNOWN;
+            }
+            if ($p(Server::PROBE_MASTODON_HTL) === Server::YES && !$secStopped) {
+                $s->secondary = self::mastodonSecondary($s->host, $s->probes, $meta, $v2);
             }
         } elseif ($p(Server::PROBE_MASTODON_HTL) === Server::YES) {
             $s->api = Server::API_MASTODON;
             $s->signIn = [Server::AUTH_MASTODON_OAUTH]; // registration at the first sign-in confirms it
-            if ($p(Server::PROBE_OAUTH_META) === Server::YES) {
-                $s->mastodonStage = Server::STAGE_METADATA;
-                $s->oauth = self::metaServer($s->host, $meta, true);
-                $s->oauth->external = $s->oauth->isExternal($s->host);
-            } else {
-                $s->mastodonStage = $p(Server::PROBE_V2_INSTANCE) === Server::YES ? Server::STAGE_V2 : Server::STAGE_V1;
-                $s->oauth = OAuthServer::convention($s->host);
-            }
-            if ($v2 !== null && $v2['apiVersion'] > 0) {
-                $s->mastodonApiVersion = $v2['apiVersion'];
-            }
+            [$s->mastodonStage, $s->oauth, $s->mastodonApiVersion] = self::mastodonStage($s->host, $s->probes, $meta, $v2);
         } elseif ($p(Server::PROBE_INDIEAUTH) === Server::YES) {
             $s->signIn = [Server::AUTH_INDIEAUTH];
             $s->oauth = $ia;
@@ -234,6 +386,40 @@ final class Prober
                 || $p(Server::PROBE_INDIEAUTH) === Server::UNKNOWN;
         }
         return false;
+    }
+
+    /** The Misskey side's sign-in: [signIn, oauth, open (miauth or oauth_metadata unknown)]. */
+    private static function misskeySignIn(string $host, array $pr, ?array $meta): array
+    {
+        if (($pr[Server::PROBE_MIAUTH] ?? '') === Server::YES) {
+            return [[Server::AUTH_MIAUTH], null, false];
+        }
+        if (($pr[Server::PROBE_OAUTH_META] ?? '') === Server::YES && $meta !== null && $meta['pkce']) {
+            $o = self::metaServer($host, $meta, false); // PKCE is mandatory there
+            $o->external = $o->isExternal($host);
+            return [[Server::AUTH_MISSKEY_OAUTH2], $o, false];
+        }
+        return [[], null, ($pr[Server::PROBE_MIAUTH] ?? '') === Server::UNKNOWN || ($pr[Server::PROBE_OAUTH_META] ?? '') === Server::UNKNOWN];
+    }
+
+    /** [stage, oauth, api_versions.mastodon] of a host whose Mastodon timeline answered. */
+    private static function mastodonStage(string $host, array $pr, ?array $meta, ?array $v2): array
+    {
+        if (($pr[Server::PROBE_OAUTH_META] ?? '') === Server::YES && $meta !== null) {
+            $stage = Server::STAGE_METADATA;
+            $o = self::metaServer($host, $meta, true);
+            $o->external = $o->isExternal($host);
+        } else {
+            $stage = ($pr[Server::PROBE_V2_INSTANCE] ?? '') === Server::YES ? Server::STAGE_V2 : Server::STAGE_V1;
+            $o = OAuthServer::convention($host);
+        }
+        return [$stage, $o, $v2 !== null && $v2['apiVersion'] > 0 ? $v2['apiVersion'] : 0];
+    }
+
+    private static function mastodonSecondary(string $host, array $pr, ?array $meta, ?array $v2): Secondary
+    {
+        [$stage, $o, $n] = self::mastodonStage($host, $pr, $meta, $v2);
+        return new Secondary(Server::API_MASTODON, $stage, $n, [Server::AUTH_MASTODON_OAUTH], $o);
     }
 
     private static function metaServer(string $host, array $m, bool $mastodon): OAuthServer
@@ -257,7 +443,7 @@ final class Prober
     {
         $this->host = $host;
         $this->now = Time::utc($now);
-        $this->stopped = $this->refused = false;
+        $this->stopped = $this->refused = $this->secondary = false;
         $this->lastReason = $this->reason = $this->redirectTo = '';
     }
 

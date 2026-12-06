@@ -64,6 +64,31 @@ func (p Policy) FeaturesDue(f *Features, now time.Time) bool {
 	return f.CheckedAt.IsZero() || now.Sub(f.CheckedAt) >= p.Undetermined
 }
 
+// SecondaryDue reports whether the Mastodon side of a recorded Misskey host
+// is asked now (Resolver.AlsoMastodon; spec section 8): a Misskey record
+// with a sign-in whose Mastodon timeline was never asked, or whose Mastodon
+// side was cut off or blocked (mastodon_htl unknown, or yes without a
+// Secondary) Undetermined ago, counted from SecondaryCheckedAt (zero:
+// CheckedAt). Other records are not (a Misskey host without a sign-in
+// asked the Mastodon timeline in its probe).
+func (p Policy) SecondaryDue(rec *Record, now time.Time) bool {
+	if rec == nil || rec.API != APIMisskey || rec.Status != StatusOK || len(rec.SignIn) == 0 {
+		return false
+	}
+	v, ok := rec.Probes[ProbeMastodonHTL]
+	if !ok {
+		return true
+	}
+	if v == No || rec.Secondary != nil {
+		return false
+	}
+	at := rec.SecondaryCheckedAt
+	if at.IsZero() {
+		at = rec.CheckedAt
+	}
+	return at.IsZero() || now.Sub(at) >= p.Undetermined
+}
+
 // DocumentTTL is how long a NodeInfo document is kept, given its
 // Cache-Control: NodeInfo, or a longer max-age up to NodeInfoMax.
 func (p Policy) DocumentTTL(cacheControl string) time.Duration {

@@ -62,6 +62,7 @@ type vecExpect struct {
 	Software           string            `json:"software"`
 	Version            string            `json:"version"`
 	OAuth              any               `json:"oauth,omitempty"`
+	Secondary          any               `json:"secondary,omitempty"`
 	Info               any               `json:"info,omitempty"`
 	Probes             map[string]string `json:"probes"`
 	Requests           []string          `json:"requests"`
@@ -107,6 +108,9 @@ func expectOf(s fediprobe.Server, requests []string) vecExpect {
 	}
 	if s.OAuth != nil {
 		e.OAuth = s.OAuth
+	}
+	if s.Secondary != nil {
+		e.Secondary = s.Secondary
 	}
 	if s.Info != nil {
 		e.Info = s.Info

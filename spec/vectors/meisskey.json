@@ -1,6 +1,6 @@
 {
   "name": "meisskey",
-  "description": "meisskey(Misskey v10 系の観測): Misskey API は話すが MiAuth もメタデータも無い。サインイン方式なし(未対応として確定)。機能: /api/emojis は無く、meta に policies も無い",
+  "description": "meisskey(Misskey v10 系の観測): Misskey API は話すが MiAuth もメタデータも無く、Mastodon のタイムラインも 404。サインイン方式なし(未対応として確定)。機能: /api/emojis は無く、meta に policies も無い",
   "options": {
     "features": true
   },
@@ -50,12 +50,14 @@
     "probes": {
       "misskey_htl": "yes",
       "miauth": "no",
-      "oauth_metadata": "no"
+      "oauth_metadata": "no",
+      "mastodon_htl": "no"
     },
     "requests": [
       "POST /api/notes/timeline",
       "POST /api/miauth/{uuid}/check",
       "GET /.well-known/oauth-authorization-server",
+      "GET /api/v1/timelines/home",
       "POST /api/emojis",
       "POST /api/meta"
     ]

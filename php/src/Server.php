@@ -55,6 +55,8 @@ final class Server
     /** @var list<string> sign-in methods found, preferred first */
     public array $signIn = [];
     public ?OAuthServer $oauth = null;
+    /** the other API the host also speaks (spec section 6), or null */
+    public ?Secondary $secondary = null;
     /** a host a probe was redirected to (not followed) */
     public string $redirectTo = '';
     public ?Info $info = null;
@@ -98,6 +100,9 @@ final class Server
         if ($this->oauth !== null) {
             $a['oauth'] = $this->oauth->toArray();
         }
+        if ($this->secondary !== null) {
+            $a['secondary'] = $this->secondary->toArray();
+        }
         if ($this->redirectTo !== '') {
             $a['redirect_to'] = $this->redirectTo;
         }
@@ -131,6 +136,7 @@ final class Server
         $s->mastodonApiVersion = Json::int($a['mastodon_api_version'] ?? null) ?? 0;
         $s->signIn = Json::strs($a['sign_in'] ?? null);
         $s->oauth = OAuthServer::fromArray($a['oauth'] ?? null);
+        $s->secondary = Secondary::fromArray($a['secondary'] ?? null);
         $s->redirectTo = Json::str($a['redirect_to'] ?? null);
         $s->info = Info::fromArray($a['info'] ?? null);
         $s->features = Features::fromArray($a['features'] ?? null);
