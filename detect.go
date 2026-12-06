@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -435,12 +436,13 @@ func (r *probeRun) mastodonSide(probes map[string]string, meta **oauthMeta, v2 *
 
 // mastodonRest reads the stage of a host whose Mastodon timeline answered:
 // the OAuth metadata unless already read (by the Misskey side), and
-// /api/v2/instance when the metadata is not there.
+// /api/v2/instance when there is no metadata the Mastodon side can use
+// (mastodonMeta).
 func (r *probeRun) mastodonRest(probes map[string]string, meta **oauthMeta, v2 **v2Instance) {
 	if _, ok := probes[ProbeOAuthMeta]; !ok {
 		r.metaStep(probes, meta)
 	}
-	if probes[ProbeOAuthMeta] != Yes {
+	if !mastodonMeta(probes, *meta) {
 		r.step(probes, ProbeV2Instance, func() string {
 			v, i := r.v2Instance()
 			*v2 = i
@@ -505,7 +507,7 @@ func misskeySignIn(host string, pr map[string]string, meta *oauthMeta) ([]string
 func mastodonStage(host string, pr map[string]string, meta *oauthMeta, v2 *v2Instance) (string, *OAuthServer, int) {
 	stage, o := StageV1, convention(host)
 	switch {
-	case pr[ProbeOAuthMeta] == Yes && meta != nil:
+	case mastodonMeta(pr, meta):
 		stage, o = StageMetadata, meta.server(host, true)
 		o.External = o.external(host)
 	case pr[ProbeV2Instance] == Yes:
@@ -516,6 +518,16 @@ func mastodonStage(host string, pr map[string]string, meta *oauthMeta, v2 *v2Ins
 		n = v2.apiVersion
 	}
 	return stage, o, n
+}
+
+// mastodonMeta reports whether the OAuth metadata was read and is for the
+// Mastodon API (spec section 4): its scopes_supported lists "read" or
+// "write", or lists no scope at all (nothing to judge by, so it is taken as
+// before). A Misskey fork's metadata lists only Misskey scopes (read:account,
+// ...); the Mastodon side then goes on as a host without metadata. The
+// oauth_metadata probe stays yes: the document is there.
+func mastodonMeta(pr map[string]string, meta *oauthMeta) bool {
+	return pr[ProbeOAuthMeta] == Yes && meta != nil && meta.mastodonScopes
 }
 
 func mastodonSecondary(host string, pr map[string]string, meta *oauthMeta, v2 *v2Instance) *Secondary {
@@ -816,6 +828,9 @@ type oauthMeta struct {
 	auth, token, apps string
 	scopes            []string
 	pkce              bool
+	// mastodonScopes: scopes_supported lists "read" or "write" (the whole
+	// array, before scopesLimit), or no string at all.
+	mastodonScopes bool
 }
 
 func (m *oauthMeta) server(host string, mastodon bool) *OAuthServer {
@@ -862,6 +877,8 @@ func (r *probeRun) oauthMeta() (string, *oauthMeta) {
 		}
 	}
 	m.scopes = strs(raw.Scopes, scopesLimit)
+	all := strs(raw.Scopes, 0)
+	m.mastodonScopes = len(all) == 0 || slices.Contains(all, "read") || slices.Contains(all, "write")
 	return Yes, m
 }
 

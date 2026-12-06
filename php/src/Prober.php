@@ -334,13 +334,16 @@ final class Prober
         }
     }
 
-    /** The OAuth metadata unless already read (by the Misskey side), and /api/v2/instance without it. */
+    /**
+     * The OAuth metadata unless already read (by the Misskey side), and
+     * /api/v2/instance without metadata the Mastodon side can use (mastodonMeta).
+     */
     private function mastodonRest(Server $s, ?array &$meta, ?array &$v2): void
     {
         if (!isset($s->probes[Server::PROBE_OAUTH_META])) {
             $this->metaStep($s, $meta);
         }
-        if (($s->probes[Server::PROBE_OAUTH_META] ?? '') !== Server::YES) {
+        if (!self::mastodonMeta($s->probes, $meta)) {
             $this->step($s, Server::PROBE_V2_INSTANCE, function () use (&$v2): string {
                 [$v, $v2] = $this->v2Instance();
                 return $v;
@@ -407,7 +410,7 @@ final class Prober
     /** [stage, oauth, api_versions.mastodon] of a host whose Mastodon timeline answered. */
     private static function mastodonStage(string $host, array $pr, ?array $meta, ?array $v2): array
     {
-        if (($pr[Server::PROBE_OAUTH_META] ?? '') === Server::YES && $meta !== null) {
+        if (self::mastodonMeta($pr, $meta)) {
             $stage = Server::STAGE_METADATA;
             $o = self::metaServer($host, $meta, true);
             $o->external = $o->isExternal($host);
@@ -416,6 +419,18 @@ final class Prober
             $o = OAuthServer::convention($host);
         }
         return [$stage, $o, $v2 !== null && $v2['apiVersion'] > 0 ? $v2['apiVersion'] : 0];
+    }
+
+    /**
+     * Whether the OAuth metadata was read and is for the Mastodon API (spec
+     * section 4): scopes_supported lists "read" or "write", or no scope at all
+     * (nothing to judge by, taken as before). A Misskey fork's metadata lists
+     * only Misskey scopes; the Mastodon side then goes on without metadata.
+     * The oauth_metadata probe stays yes.
+     */
+    private static function mastodonMeta(array $pr, ?array $meta): bool
+    {
+        return ($pr[Server::PROBE_OAUTH_META] ?? '') === Server::YES && $meta !== null && $meta['mastodonScopes'];
     }
 
     private static function mastodonSecondary(string $host, array $pr, ?array $meta, ?array $v2): Secondary
@@ -523,7 +538,7 @@ final class Prober
         }
         $v = Json::arr($r['v']);
         $m = ['auth' => Json::str($v['authorization_endpoint'] ?? null), 'token' => Json::str($v['token_endpoint'] ?? null),
-            'apps' => Json::str($v['app_registration_endpoint'] ?? null), 'scopes' => [], 'pkce' => false];
+            'apps' => Json::str($v['app_registration_endpoint'] ?? null), 'scopes' => [], 'pkce' => false, 'mastodonScopes' => true];
         if ($r['st'] !== 200 || $v === null || $m['auth'] === '' || $m['token'] === '') {
             return [Server::NO, null];
         }
@@ -535,6 +550,9 @@ final class Prober
         }
         $m['pkce'] = in_array('S256', Json::strs($v['code_challenge_methods_supported'] ?? null), true);
         $m['scopes'] = Json::strs($v['scopes_supported'] ?? null, Json::SCOPES_LIMIT);
+        // read or write in the whole array (before the limit), or no scope at all
+        $all = Json::strs($v['scopes_supported'] ?? null);
+        $m['mastodonScopes'] = $all === [] || in_array('read', $all, true) || in_array('write', $all, true);
         return [Server::YES, $m];
     }
 

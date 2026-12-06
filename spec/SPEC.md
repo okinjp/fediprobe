@@ -116,6 +116,12 @@ Resolve の入力はこの正規化を通る(Go: `NormalizeHost`、PHP: `Host::n
 - `scopes_supported` は文字列だけを取り、128 件で打ち切る(各 200 文字まで)。kmyblue は 32 件を超える。他の配列(`protocols`、`api_versions` など)は 32 個まで
 - Mastodon の `app_registration_endpoint` が https の絶対 URL なら(別ホストでも)アプリ登録先に使う。無いか https でなければ慣例の `https://{host}/api/v1/apps` にする。Misskey の OAuth2 には登録先を付けない
 - 別ホストのエンドポイントは記録するだけで、問い合わせない
+- **Mastodon 側で使えるメタデータ**: Mastodon 側(主判定が `mastodon` の通常の経路、`also_mastodon` の `secondary`、Misskey にサインイン方式が無く Mastodon で判定する経路、保存済みの記録に後から Mastodon 側を足す経路のすべて)では、`oauth_metadata=yes` に加えて、`scopes_supported` に `read` か `write`(完全一致の文字列)があるときだけメタデータを使う。128 件の打ち切りの前の配列全体で調べる
+  - 理由: Misskey のフォーク(pawkey・shorkey など、Sharkey 系)は Misskey の OAuth2 用のメタデータ(`read:account` などの Misskey の scope だけ、`app_registration_endpoint` なし)を同じ場所に出す。これを Mastodon 側に使うと、Mastodon クライアントの scope(`read`・`write`)が通らない見込みが高い
+  - `scopes_supported` が無い・空の配列・文字列を 1 つも含まない(配列でないなど)ときは、判断材料が無いので**従来どおり使う**(段階を下げない)。既存のベクタでは、Mastodon 系の実測ベクタ(kmyblue・Iceshrimp.NET・bridgy-fed・littlefedi など)はどれも `read`・`write` を含み、scope の無いメタデータは作例(`mastodon-pkce`、`allow-private`、`nodeinfo-other-host`)だけで、これらの判定を変えないためでもある
+  - 使えないメタデータのとき、Mastodon 側はメタデータが無いホストと同じに進む: `v2_instance` を読み、段階 `v2` / `v1`、慣例のエンドポイント(`/oauth/authorize`、`/oauth/token`、`/api/v1/apps`)。PKCE・scope 一覧は付けない
+  - `probes.oauth_metadata` は `yes` のまま(文書そのものは 200 で読めた。probe の値は文書の有無の証拠で、どちらの側が使ったかは表さない)。Mastodon 側で使わなかったことは、`oauth_metadata=yes` と `v2_instance` が並んで記録されることで分かる
+  - Misskey 側(`misskey-oauth2`、6 節)の採用条件は変えない(scope は見ない)。そのため同じホストで、主の `oauth`(Misskey 側、メタデータから)と `secondary.oauth`(Mastodon 側、慣例パス)が別物になることがある
 
 ### `external`
 
@@ -151,11 +157,11 @@ Misskey も Mastodon も `yes` でないときだけ試す第 3 の系統。Mast
 2. `yes` なら `miauth`。`yes` でなければ `oauth_metadata`。サインイン方式が決まれば(`miauth`、または S256 付きのメタデータ)、既定では Mastodon のパスは送らない
    - Misskey 側でサインイン方式なしに確定したとき(6 節。`miauth`・`oauth_metadata` に `unknown` が無く、打ち切りもない)は、続けて Mastodon 側(下の「Mastodon 側」)へ進む
    - 呼び出し側が `also_mastodon`(Go: `Options.AlsoMastodon` / `Resolver.AlsoMastodon`、PHP: `probe()` の第 3 引数 / `Resolver` の第 5 引数)を求めたときは、サインイン方式が決まった後(打ち切りでないとき)にも Mastodon 側へ進み、結果を副(`secondary`、6 節)として記録する
-3. `misskey_htl` が `yes` でなければ `mastodon_htl`。`yes` なら `oauth_metadata`、それが `yes` でなければ(`no`・`unknown` のうち打ち切りでないもの)`v2_instance`
+3. `misskey_htl` が `yes` でなければ `mastodon_htl`。`yes` なら `oauth_metadata`、それが Mastodon 側で使えるメタデータ(4 節)でなければ(`no`・`unknown` のうち打ち切りでないもの、または `yes` でも scope が Misskey 形式だけ)`v2_instance`
 4. どちらの HTL も `yes` でなければ `indieauth`(`GET /`、メタデータがあればもう 1 本。別ホストのこともある)
 5. 呼び出し側が求めたときだけ(Resolver では 8 節の期限が来たとき)、最後に `nodeinfo`。それまでに打ち切っていたら送らない(副の側の打ち切りも含む)
 
-**Mastodon 側**(2 から進むとき): `mastodon_htl`。`yes` なら、同じ probe の中で Misskey 側が `oauth_metadata` を取っていればその結果を使い回し(送り直さない)、取っていなければ取る。それが `yes` でなければ `v2_instance`。保存済みの記録に後から Mastodon 側だけを足すとき(8 節)は、Misskey 側が以前に取ったメタデータは使い回さず、`mastodon_htl=yes` なら取り直す。
+**Mastodon 側**(2 から進むとき): `mastodon_htl`。`yes` なら、同じ probe の中で Misskey 側が `oauth_metadata` を取っていればその結果を使い回し(送り直さない)、取っていなければ取る。それが Mastodon 側で使えるメタデータ(4 節。Misskey 側が取ったものにも同じ規則)でなければ `v2_instance`。保存済みの記録に後から Mastodon 側だけを足すとき(8 節)は、Misskey 側が以前に取ったメタデータは使い回さず、`mastodon_htl=yes` なら取り直す。
 
 | 結果 | リクエスト |
 |---|---|
@@ -163,11 +169,13 @@ Misskey も Mastodon も `yes` でないときだけ試す第 3 の系統。Mast
 | Misskey API、MiAuth なし、S256 付きのメタデータ | 上 + OAuth メタデータの 3 本 |
 | Misskey API、サインイン方式なし | 上 + Mastodon timeline の 4 本(未対応か、Mastodon timeline が `yes` なら Mastodon で判定。メタデータが無ければ + `/api/v2/instance` の 5 本) |
 | `also_mastodon`、Misskey API + MiAuth | timeline、miauth、Mastodon timeline の 3 本。`yes` なら + OAuth メタデータの 4 本、メタデータが無ければ + `/api/v2/instance` の 5 本 |
-| `also_mastodon`、Misskey API + OAuth2 | timeline、miauth、メタデータ、Mastodon timeline の 4 本(同じ probe で取ったメタデータは使い回す) |
+| `also_mastodon`、Misskey API + OAuth2 | timeline、miauth、メタデータ、Mastodon timeline の 4 本(同じ probe で取ったメタデータは使い回す)。メタデータが Mastodon 側で使えなければ(scope が Misskey 形式だけ)+ `/api/v2/instance` の 5 本 |
 | 保存済みの Misskey の記録に Mastodon 側だけ足す(8 節) | Mastodon timeline の 1 本。`yes` なら + OAuth メタデータ(misskey-oauth2 の記録でも取り直す)の 2 本、メタデータが無ければ + `/api/v2/instance` の 3 本 |
 | Mastodon API、メタデータあり | Misskey timeline(404)、Mastodon timeline、OAuth メタデータの 3 本 |
-| Mastodon API、メタデータなし | 上 + `/api/v2/instance` の 4 本 |
+| Mastodon API、メタデータなし(または Mastodon 側で使えないメタデータ、4 節) | 上 + `/api/v2/instance` の 4 本 |
 | IndieAuth / どちらでもない | timeline 2 本、ホームページ(+ IndieAuth メタデータ。別ホストのこともある) |
+
+表の「メタデータあり」「メタデータが無ければ」は、Mastodon 側については 4 節の「Mastodon 側で使えるメタデータ」かどうかを指す。
 
 NodeInfo を読むときは各 +2 本(条件付き取得では 1 本のこともある、8 節)。
 
@@ -179,7 +187,7 @@ Mastodon のアプリ登録(`POST /api/v1/apps`)は probe しない。最初の�
 |---|---|---|---|
 | `misskey_htl=yes` かつ `miauth=yes` | `misskey` | `miauth` | なし |
 | `misskey_htl=yes` かつ `oauth_metadata=yes` かつ `pkce_s256` | `misskey` | `misskey-oauth2` | メタデータ(PKCE 必須なので S256 が無ければ採用しない。別ホストなら `external`) |
-| `misskey_htl=yes` でそれ以外、かつ `mastodon_htl=yes` | `mastodon` | `mastodon-oauth` | 下の段階による(メタデータは S256 が無くても採用)。`secondary: {"api": "misskey"}` |
+| `misskey_htl=yes` でそれ以外、かつ `mastodon_htl=yes` | `mastodon` | `mastodon-oauth` | 下の段階による(メタデータは S256 が無くても採用。ただし scope が Misskey 形式だけなら使わない、4 節)。`secondary: {"api": "misskey"}` |
 | `misskey_htl=yes` でそれ以外 | `misskey` | なし(`miauth`・`oauth_metadata`・`mastodon_htl` のどれかが `unknown` なら `undetermined`) | なし |
 | `mastodon_htl=yes` | `mastodon` | `mastodon-oauth` | 下の段階による |
 | `indieauth=yes` | なし | `indieauth` | ホームページから(4 節) |
@@ -193,7 +201,7 @@ Mastodon のアプリ登録(`POST /api/v1/apps`)は probe しない。最初の�
 
 ホストがもう一方の API も話すことが分かったとき、主の判定とは別に `secondary` に記録する。形は Server の一部と同じキー(`api`、`mastodon_stage`、`mastodon_api_version`、`sign_in`、`oauth`)。
 
-- Misskey で判定し `also_mastodon` で Mastodon 側を調べ、`mastodon_htl=yes` だったとき: `{"api": "mastodon", "mastodon_stage": …, "sign_in": ["mastodon-oauth"], "oauth": {…}}`。段階と `oauth` は下の Mastodon 系の段階と同じ規則(Misskey 側が読んだメタデータも使う)。`mastodon_api_version` は読んだときだけ。`/api/v2/instance` を読めば `info` にも入る
+- Misskey で判定し `also_mastodon` で Mastodon 側を調べ、`mastodon_htl=yes` だったとき: `{"api": "mastodon", "mastodon_stage": …, "sign_in": ["mastodon-oauth"], "oauth": {…}}`。段階と `oauth` は下の Mastodon 系の段階と同じ規則(Misskey 側が読んだメタデータも、Mastodon 側で使えるもの(4 節)なら使う。Misskey 側が `misskey-oauth2` に採用したメタデータでも、scope が Misskey 形式だけなら `secondary` は `v2` / `v1` の慣例パスになる)。`mastodon_api_version` は読んだときだけ。`/api/v2/instance` を読めば `info` にも入る
 - Misskey 側にサインイン方式が無く Mastodon で判定したとき: `{"api": "misskey"}`(Misskey API もあることだけ)
 - `also_mastodon` で `mastodon_htl` が `yes` でなければ `secondary` は付けない。確認したことは `probes.mastodon_htl` が残ることで分かる
 - 副の側(`also_mastodon` で進んだ Mastodon 側)の打ち切り(429・5xx・接続エラー)は主の判定を変えない(`undetermined` にしない、`reason` も付けない)。`secondary` は付けず、`probes` に `unknown` が残る。NodeInfo はその回は読まない。後で問い合わせ直す規則は 8 節
@@ -208,12 +216,13 @@ Mastodon のアプリ登録(`POST /api/v1/apps`)は probe しない。最初の�
 |---|---|---|
 | `v1` | `mastodon_htl=yes` のみ | 慣例(`source: convention`): `/oauth/authorize`、`/oauth/token`、`/api/v1/apps`。scope 一覧なし、PKCE なし |
 | `v2` | `v2_instance=yes` | 同上。`configuration` を features に使う |
-| `metadata` | `oauth_metadata=yes` | メタデータ(`source: metadata`)のエンドポイント・scope 一覧・PKCE。エンドポイントが別ホストでも同じ(`external: true`) |
+| `metadata` | `oauth_metadata=yes` で、Mastodon 側で使えるメタデータ(4 節: `scopes_supported` に `read` か `write`、または scope 不明) | メタデータ(`source: metadata`)のエンドポイント・scope 一覧・PKCE。エンドポイントが別ホストでも同じ(`external: true`) |
 | `api_versions` | `metadata` で、かつ v2 instance の `api_versions.mastodon` が正の整数 | 同上。その数値を `mastodon_api_version` にそのまま返す |
 
 - メタデータがあれば判定では v2 instance を読まない。`api_versions` 段階には features の問い合わせ(7 節)で v2 instance を読んだときにだけ到達する。メタデータなしで判定中に v2 instance を読んだときは、`api_versions.mastodon` があっても段階は `v2` のまま(`mastodon_api_version` は記録する)
 - features の問い合わせで v2 instance が読めれば、`v1` は `v2` に上がる
 - メタデータのエンドポイントが https でない(`oauth_metadata=no`)ときは無いものとして扱い、v2 instance を読み、慣例のエンドポイントを返す
+- メタデータの `scopes_supported` が Misskey 形式だけ(`read`・`write` が無い)のときも同じく無いものとして扱う。`oauth_metadata` は `yes` のまま(4 節)。実測では pawkey・shorkey(Sharkey のフォーク)がこの形
 - 実測: v1 は Pleroma・Akkoma・takahe・wafrn・Mitra、metadata 無し v2 は Pixelfed・fedibird・GoToSocial・Friendica、metadata は Mastodon・kmyblue・hollo・vutuv・Iceshrimp.NET(PKCE なし)など、api_versions は bridgy-fed・kmyblue
 
 ## 7. 参考情報 `info` と機能 `features`
@@ -272,7 +281,7 @@ Mastodon のアプリ登録(`POST /api/v1/apps`)は probe しない。最初の�
   - `api=misskey`、`ok` で `sign_in` があり、`probes` に `mastodon_htl` が無い記録
   - Mastodon 側が打ち切りかブロックだった記録(`mastodon_htl` が `unknown`、または `yes` で `secondary` が無い)。`secondary_checked_at`(無ければ `checked_at`)から 1 時間(`undetermined` と同じ間隔)たってから
   - 足すときは前回の Mastodon 側の probe(`mastodon_htl`、`v2_instance`、`oauth_metadata`)を消してから送る(5 節の「Mastodon 側」)。`mastodon_htl=yes` ならメタデータを 1 回取り直し、Mastodon 側の段階と `oauth`(`app_registration_endpoint` の登録先を含む)を作る。misskey-oauth2 の記録でも記録の `oauth` からは組み立てない(Misskey 側の `oauth` は登録先を持たないため)。主の `oauth` と判定は変えない
-  - 取り直しが 429・5xx・接続エラーなら、ほかの副側の打ち切りと同じ(`secondary` を付けず、`probes.oauth_metadata` は `unknown`、上の 1 時間後に問い合わせ直す)。404 など(メタデータ無し)なら Mastodon 側の通常の規則(`v2_instance`、段階 `v2` / `v1`、慣例パス)で、`probes.oauth_metadata` はその結果(`no`)になる
+  - 取り直しが 429・5xx・接続エラーなら、ほかの副側の打ち切りと同じ(`secondary` を付けず、`probes.oauth_metadata` は `unknown`、上の 1 時間後に問い合わせ直す)。404 など(メタデータ無し)なら Mastodon 側の通常の規則(`v2_instance`、段階 `v2` / `v1`、慣例パス)で、`probes.oauth_metadata` はその結果(`no`)になる。取り直したメタデータが Mastodon 側で使えない(scope が Misskey 形式だけ、4 節)ときも同じ通常の規則で、`probes.oauth_metadata` は `yes`
   - Mastodon timeline が `yes` でなくメタデータを取らなかったとき、misskey-oauth2 の記録は `probes.oauth_metadata` を元のまま残す(MiAuth の記録では前回の Mastodon 側のものなので消えたまま)
   - NodeInfo の期限も来ていれば NodeInfo を先に確かめ、変化があれば全体を probe し直す(その probe で Mastodon 側も調べる)
   - `also_mastodon` なしの Resolve は、`secondary` の有無に関わらず記録をそのまま返す
@@ -344,19 +353,19 @@ API の返り値(Server)は Record から再取得の項目(`first_seen`、`seco
 
 新しい実装を見つけたら、実測した応答でベクタを足し、全実装で通す。未知の実装の探索とベクタの下書きは `fediprobe-discover`(README)が行うが、仕様の外で、採用は人が行う。
 
-### 現在のベクタ(83 件)と共通データ
+### 現在のベクタ(88 件)と共通データ
 
 `webfinger.json` は 19 ケース。
 
 | 分類 | ベクタ |
 |---|---|
 | Misskey 系 | `misskey-miauth`、`misskey-miauth-anonymous-timeline`(mi.okin-jp.net で実測)、`misskey-oauth2-only`、`misskey-oauth2-without-pkce`、`misskey-oauth2-other-host`(別ホストの認可基盤)、`misskey-no-signin`(Mastodon timeline も 404)、`misskey-and-mastodon`、`firefish`、`calckey`(Firefish の旧名、実測)、`meisskey`、Misskey フォークの実測(2026-12-07、いずれも `also_mastodon` で Mastodon 側が無い): `yojo-art`・`engawa`(Mastodon パスが Misskey 形式の 404)、`yoiyami`・`groundpolis-milkey`(text/plain の 404、NodeInfo 2.0)、`cluckey`(Mastodon パスが Misskey 形式の 401 で Mastodon とは数えない) |
-| 両 API | `seiran`(既定では Mastodon のパスを送らない)、`seiran-also-mastodon`(`also_mastodon` で `secondary`)、`also-mastodon-not-mastodon`(Mastodon timeline が 404)、`also-mastodon-rate-limited`(副の側の 429 は主判定を変えない)、`misskey-no-signin-mastodon`(サインインなしの Misskey を Mastodon で判定、v2)、`misskey-oauth2-without-pkce-mastodon`(S256 なしのメタデータを Mastodon で使う)、`misskey-no-signin-mastodon-rate-limited`(Mastodon 側の 429 は `undetermined`)、`pawkey`・`shorkey`(Sharkey のフォーク、実測。MiAuth で判定し、Misskey のメタデータから Mastodon 側を metadata の `secondary` に。`pawkey` は S256 あり、`shorkey` はなし) |
-| Mastodon 系 | `mastodon-pkce`(kmyblue、si.okin-jp.net で実測)、`mastodon-many-scopes`(scope 128 件まで)、`mastodon-metadata-other-host`(別ホストのエンドポイント)、`mastodon-metadata-http`(http のエンドポイントは採用しない)、`mastodon-public-home`、`misskey-error-on-mastodon-path`、`friendica`(ien.okin-jp.net で実測)、`pleroma`(現行、v2)、`pleroma-old`(v1)、`mitra`(text/plain の 401、v1)、`pixelfed`・`fedibird`(v2、メタデータなし)、`iceshrimp-net`(メタデータあり、PKCE なし)、`bridgy-fed`(api_versions)、`littlefedi`(metadata、実測)、`snapsmack`(v2、実測)、`letter`(v2、api_versions、実測)、`incestoma`(Akkoma 系、メタデータの場所が SPA の 200 HTML、v1、実測) |
+| 両 API | `seiran`(既定では Mastodon のパスを送らない)、`seiran-also-mastodon`(`also_mastodon` で `secondary`)、`also-mastodon-not-mastodon`(Mastodon timeline が 404)、`also-mastodon-rate-limited`(副の側の 429 は主判定を変えない)、`misskey-no-signin-mastodon`(サインインなしの Misskey を Mastodon で判定、v2)、`misskey-oauth2-without-pkce-mastodon`(S256 なしのメタデータを Mastodon で使う)、`misskey-no-signin-mastodon-rate-limited`(Mastodon 側の 429 は `undetermined`)、`pawkey`・`shorkey`(Sharkey のフォーク、実測。MiAuth で判定。メタデータは Misskey の scope だけなので Mastodon 側では使わず、`secondary` は v1 の慣例パス。`pawkey` は S256 あり、`shorkey` はなし)、`misskey-oauth2-misskey-scopes-also-mastodon`(Misskey の scope のメタデータで misskey-oauth2、`secondary` の Mastodon は v2 の慣例パス)、`misskey-no-signin-mastodon-misskey-scopes`(S256 なしで Misskey の scope だけのメタデータは Mastodon 側でも使わず v1) |
+| Mastodon 系 | `mastodon-pkce`(kmyblue、si.okin-jp.net で実測)、`mastodon-many-scopes`(scope 128 件まで)、`mastodon-metadata-other-host`(別ホストのエンドポイント)、`mastodon-metadata-http`(http のエンドポイントは採用しない)、`mastodon-public-home`、`misskey-error-on-mastodon-path`、`friendica`(ien.okin-jp.net で実測)、`pleroma`(現行、v2)、`pleroma-old`(v1)、`mitra`(text/plain の 401、v1)、`pixelfed`・`fedibird`(v2、メタデータなし)、`iceshrimp-net`(メタデータあり、PKCE なし)、`bridgy-fed`(api_versions)、`littlefedi`(metadata、実測)、`snapsmack`(v2、実測)、`letter`(v2、api_versions、実測)、`incestoma`(Akkoma 系、メタデータの場所が SPA の 200 HTML、v1、実測)、`mastodon-misskey-scopes`(メタデータの scope が Misskey 形式だけなら使わず v2)、`mastodon-metadata-empty-scopes`(`scopes_supported` が空なら従来どおり metadata) |
 | IndieAuth | `indieauth`、`indieauth-link-header`、`indieauth-other-host`(別ホストへの委任)、`indieauth-micro-blog`、`indieauth-metadata-other-host`(別ホストのメタデータを取得)、`indieauth-metadata-http`、`indieauth-metadata-other-host-private`、`indieauth-metadata-other-host-rate-limited`、`microblogpub`(ホームページの indieauth-metadata、実測) |
 | 未対応 | `lemmy`、`peertube`、`spa-fallback` |
 | 判定保留・打ち切り | `rate-limited`、`server-error-on-mastodon`、`mastodon-metadata-rate-limited`、`mastodon-v2-instance-server-error`、`nodeinfo-error-unsupported`、`misskey-miauth-network-error`、`waf-403-html`、`snac` |
 | リダイレクト | `redirect-not-followed`、`redirect-to-www`、`redirect-to-subdomain` |
 | NodeInfo | `nodeinfo-recorded`、`nodeinfo-other-host`、`nodeinfo-profile-parameter`、`nodeinfo-conditional-304`、`nodeinfo-version-changed` |
-| 記録と失効 | `invalidated`、`features-unknown-expired`、`features-unknown-kept`、`features-known-kept`、`also-mastodon-added`(保存済みの記録に Mastodon 側だけ足す)、`also-mastodon-added-refetches-metadata`(misskey-oauth2 の記録に足すときはメタデータを取り直し、別の登録先を保つ)、`also-mastodon-added-metadata-rate-limited`(その取り直しが 429)、`also-mastodon-added-metadata-gone`(取り直しが 404 なら v2)、`also-mastodon-off-cached`、`also-mastodon-retry`、`also-mastodon-retry-wait` |
+| 記録と失効 | `invalidated`、`features-unknown-expired`、`features-unknown-kept`、`features-known-kept`、`also-mastodon-added`(保存済みの記録に Mastodon 側だけ足す)、`also-mastodon-added-refetches-metadata`(misskey-oauth2 の記録に足すときはメタデータを取り直し、別の登録先を保つ)、`also-mastodon-added-metadata-rate-limited`(その取り直しが 429)、`also-mastodon-added-metadata-gone`(取り直しが 404 なら v2)、`also-mastodon-added-misskey-scopes`(取り直したメタデータが Misskey の scope だけなら v2 の慣例パス)、`also-mastodon-off-cached`、`also-mastodon-retry`、`also-mastodon-retry-wait` |
 | 接続先 | `private-refused`、`allow-private` |
