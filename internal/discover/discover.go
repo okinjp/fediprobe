@@ -29,11 +29,20 @@ const UserAgent = "fediprobe-survey/0.1 (+https://gitlab.com/okin-jp-group/fedip
 
 // Config is one run.
 type Config struct {
-	FediDB       string        // FediDB API base (https://api.fedidb.org); "" skips FediDB
-	Misskey      string        // Misskey server base (https://mi.okin-jp.net); "" skips it
-	MisskeyPages int           // pages of 100 instances at most; 0 reads all
-	Known        []string      // software names not probed (names and aliases)
-	Recheck      []string      // names probed again because their check is old (report only)
+	FediDB       string   // FediDB API base (https://api.fedidb.org); "" skips FediDB
+	Misskey      string   // Misskey server base (https://mi.okin-jp.net); "" skips it
+	MisskeyPages int      // pages of 100 instances at most; 0 reads all
+	Known        []string // software names not probed (names and aliases)
+	Recheck      []string // names probed again because their check is old (report only)
+	// Names, when not empty, are the only candidates (compared by Key, the
+	// FediDB display name, its slug or the Misskey softwareName). A name
+	// given here is probed even when it is in Known; a name no source
+	// lists is reported with Skipped "not in sources".
+	Names []string
+	// AlsoMastodon probes with fediprobe.Options.AlsoMastodon: a Misskey
+	// host whose sign-in is found is also sent the Mastodon paths and the
+	// result is Server.Secondary. Off by default.
+	AlsoMastodon bool
 	MaxHosts     int           // hosts probed in total at most
 	PerName      int           // hosts per unknown name at most
 	Recent       time.Duration // a candidate must have been seen this recently
@@ -186,7 +195,7 @@ func Run(ctx context.Context, cfg Config) Result {
 			Options: map[string]any{
 				"misskey_pages": cfg.MisskeyPages, "max_hosts": cfg.MaxHosts, "per_name": cfg.PerName,
 				"recent": cfg.Recent.String(), "interval": cfg.Interval.String(), "timeout": cfg.Timeout.String(),
-				"body_limit": cfg.BodyLimit,
+				"body_limit": cfg.BodyLimit, "names": cfg.Names, "also_mastodon": cfg.AlsoMastodon,
 			},
 			Sources:    Sources{FediDB: SourceFediDB{URL: cfg.FediDB}, Misskey: SourceMisskey{URL: cfg.Misskey}},
 			KnownNames: len(cfg.Known),
@@ -196,6 +205,16 @@ func Run(ctx context.Context, cfg Config) Result {
 	known := map[string]bool{}
 	for _, n := range cfg.Known {
 		known[Key(n)] = true
+	}
+	only := map[string]string{} // Key → the name as given
+	for _, n := range cfg.Names {
+		if k := Key(n); k != "" {
+			only[k] = n
+		}
+	}
+	if len(only) > 0 {
+		// the names asked for are probed whether known or not
+		known = map[string]bool{}
 	}
 	recheck := map[string]bool{}
 	for _, n := range cfg.Recheck {
@@ -262,6 +281,16 @@ func Run(ctx context.Context, cfg Config) Result {
 			if key == "" {
 				key = s.Name
 			}
+			if len(only) > 0 {
+				// keep the name as asked for, so the Misskey side joins it
+				if n, ok := only[Key(key)]; ok {
+					key = n
+				} else if n, ok := only[Key(s.Name)]; ok {
+					key = n
+				} else {
+					continue
+				}
+			}
 			// known under either the display name or the slug
 			if known[Key(s.Name)] || known[Key(key)] {
 				seenKnown[Key(s.Name)], seenKnown[Key(key)] = true, true
@@ -290,6 +319,9 @@ func Run(ctx context.Context, cfg Config) Result {
 				continue
 			}
 			seen[m.Host] = true
+			if _, ok := only[Key(*m.SoftwareName)]; len(only) > 0 && !ok {
+				continue
+			}
 			if known[Key(*m.SoftwareName)] {
 				seenKnown[Key(*m.SoftwareName)] = true
 				continue
@@ -325,6 +357,12 @@ func Run(ctx context.Context, cfg Config) Result {
 		}
 	}
 	d.report.Names = len(names) + n
+	for k, raw := range only {
+		if names[k] == nil {
+			e := entry(raw)
+			e.Skipped = "not in sources"
+		}
+	}
 
 	// 2. order the unknown names: most hosts first (FediDB instances +
 	// hosts the Misskey server knows), then name.
@@ -345,6 +383,9 @@ func Run(ctx context.Context, cfg Config) Result {
 	for _, e := range list {
 		if ctx.Err() != nil {
 			e.Skipped = "canceled"
+			continue
+		}
+		if e.Skipped != "" {
 			continue
 		}
 		if d.report.Probed >= cfg.MaxHosts {
@@ -451,7 +492,8 @@ func (d *run) probe(ctx context.Context, e *nameEntry, c *candidate) Host {
 	}
 	var tape []exchange
 	d.tr.record(&tape)
-	s, err := d.prober.Probe(ctx, c.Host, fediprobe.Options{NodeInfo: true})
+	opts := fediprobe.Options{NodeInfo: true, AlsoMastodon: d.cfg.AlsoMastodon}
+	s, err := d.prober.Probe(ctx, c.Host, opts)
 	d.tr.record(nil)
 	if err != nil {
 		if errors.Is(err, fediprobe.ErrNonPublic) {
@@ -465,7 +507,7 @@ func (d *run) probe(ctx context.Context, e *nameEntry, c *candidate) Host {
 	name := "draft-" + strings.Trim(unsafeName.ReplaceAllString(e.Key, "-"), "-") + "-" +
 		strings.Trim(unsafeName.ReplaceAllString(strings.ToLower(c.Host), "-"), "-")
 	sw := e.Names[0]
-	v, _ := buildDraft(name, sw, s, tape)
+	v, _ := buildDraft(name, sw, s, tape, opts)
 	d.drafts[name+".json"] = marshal(v)
 	h.Draft = "vectors-draft/" + name + ".json"
 	if r := replay(v, c.Host, d.cfg.UserAgent); r == "" {

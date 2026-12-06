@@ -311,3 +311,53 @@ func TestRequestKey(t *testing.T) {
 		}
 	}
 }
+
+func TestRunNames(t *testing.T) {
+	f := &fakeNet{t: t, fedidbUp: true}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	cfg := testConfig(srv)
+	cfg.Known = append(cfg.Known, "stale")
+	cfg.Names = []string{"NewSoft", "STALE", "nosuch"}
+	cfg.AlsoMastodon = true
+	res := Run(context.Background(), cfg)
+	r := res.Report
+
+	var keys []string
+	for _, u := range r.Unknown {
+		keys = append(keys, u.Key)
+	}
+	if strings.Join(keys, ",") != "newsoft,stale,nosuch" {
+		t.Errorf("only the names given, known or not: %v", keys)
+	}
+	if u := find(r, "newsoft"); u == nil || len(u.Hosts) != 3 || u.FediDBInstances != 5 || u.MisskeyHosts != 1 {
+		t.Errorf("newsoft %+v", u)
+	} else {
+		for _, h := range u.Hosts[:2] {
+			var v vector
+			if err := json.Unmarshal(res.Drafts[strings.TrimPrefix(h.Draft, "vectors-draft/")], &v); err != nil || !v.Options.AlsoMastodon {
+				t.Errorf("%s: draft options %+v %v", h.Host, v.Options, err)
+			}
+			if h.Replay != "ok" {
+				t.Errorf("%s: replay %s", h.Host, h.Replay)
+			}
+		}
+	}
+	if u := find(r, "stale"); u == nil || u.Excluded["stale"] != 1 || len(u.Hosts) != 0 {
+		t.Errorf("stale (known, but named) %+v", u)
+	}
+	if u := find(r, "nosuch"); u == nil || u.Skipped != "not in sources" {
+		t.Errorf("nosuch %+v", u)
+	}
+	if r.Options["also_mastodon"] != true {
+		t.Errorf("options %v", r.Options)
+	}
+	for _, q := range f.requests {
+		if strings.Contains(q, "evil.test") || strings.Contains(q, "relay.example") || strings.Contains(q, "/software/mastodon") {
+			t.Errorf("request for a name not given: %s", q)
+		}
+	}
+	if md := Markdown(r); !strings.Contains(md, "名前を指定した実行: NewSoft, STALE, nosuch") || !strings.Contains(md, "not in sources") {
+		t.Errorf("report.md:\n%s", md)
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"time"
 
 	"gitlab.com/okin-jp-group/fediprobe/internal/discover"
@@ -33,9 +34,11 @@ func main() {
 	interval := flag.Duration("interval", time.Second, "minimum time between two requests (whole run)")
 	timeout := flag.Duration("timeout", 10*time.Second, "per-request timeout")
 	bodyLimit := flag.Int("body-limit", 64<<10, "bytes of each response body kept in a draft")
+	namesFlag := flag.String("names", "", "comma-separated software names: probe only these, known or not (empty: every unknown name)")
+	alsoMastodon := flag.Bool("also-mastodon", false, "also probe the Mastodon API of a Misskey host whose sign-in is found (Server.Secondary)")
 	flag.Parse()
 	if flag.NArg() != 0 || *interval < time.Second {
-		fmt.Fprintln(os.Stderr, "usage: fediprobe-discover [-out dir] [-known file] [-recheck d] [-fedidb url] [-misskey url] [-misskey-pages n] [-max-hosts n] [-per-name n] [-recent d] [-interval d>=1s] [-timeout d] [-body-limit n]")
+		fmt.Fprintln(os.Stderr, "usage: fediprobe-discover [-out dir] [-known file] [-recheck d] [-fedidb url] [-misskey url] [-misskey-pages n] [-max-hosts n] [-per-name n] [-recent d] [-interval d>=1s] [-timeout d] [-body-limit n] [-names a,b,c] [-also-mastodon]")
 		os.Exit(2)
 	}
 	k, err := discover.LoadKnown(*known)
@@ -43,13 +46,17 @@ func main() {
 		fail(err)
 	}
 	names, due := k.Names(time.Now(), *recheck)
+	only := splitNames(*namesFlag)
+	if len(only) > 0 {
+		due = nil // a named run probes the names given, nothing is rechecked
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	start := time.Now()
 	r := discover.Run(ctx, discover.Config{
 		FediDB: *fedidb, Misskey: *misskey, MisskeyPages: *misskeyPages, Known: names, Recheck: due,
 		MaxHosts: *maxHosts, PerName: *perName, Recent: *recent, Interval: *interval,
-		Timeout: *timeout, BodyLimit: *bodyLimit,
+		Timeout: *timeout, BodyLimit: *bodyLimit, Names: only, AlsoMastodon: *alsoMastodon,
 	})
 	if err := discover.Write(*out, r); err != nil {
 		fail(err)
@@ -61,4 +68,15 @@ func main() {
 func fail(err error) {
 	fmt.Fprintln(os.Stderr, "fediprobe-discover:", err)
 	os.Exit(1)
+}
+
+// splitNames splits -names at commas, dropping blanks.
+func splitNames(s string) []string {
+	var out []string
+	for _, n := range strings.Split(s, ",") {
+		if n = strings.TrimSpace(n); n != "" {
+			out = append(out, n)
+		}
+	}
+	return out
 }

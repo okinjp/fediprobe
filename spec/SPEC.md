@@ -344,15 +344,15 @@ API の返り値(Server)は Record から再取得の項目(`first_seen`、`seco
 
 新しい実装を見つけたら、実測した応答でベクタを足し、全実装で通す。未知の実装の探索とベクタの下書きは `fediprobe-discover`(README)が行うが、仕様の外で、採用は人が行う。
 
-### 現在のベクタ(74 件)と共通データ
+### 現在のベクタ(83 件)と共通データ
 
 `webfinger.json` は 19 ケース。
 
 | 分類 | ベクタ |
 |---|---|
-| Misskey 系 | `misskey-miauth`、`misskey-miauth-anonymous-timeline`(mi.okin-jp.net で実測)、`misskey-oauth2-only`、`misskey-oauth2-without-pkce`、`misskey-oauth2-other-host`(別ホストの認可基盤)、`misskey-no-signin`(Mastodon timeline も 404)、`misskey-and-mastodon`、`firefish`、`calckey`(Firefish の旧名、実測)、`meisskey` |
-| 両 API | `seiran`(既定では Mastodon のパスを送らない)、`seiran-also-mastodon`(`also_mastodon` で `secondary`)、`also-mastodon-not-mastodon`(Mastodon timeline が 404)、`also-mastodon-rate-limited`(副の側の 429 は主判定を変えない)、`misskey-no-signin-mastodon`(サインインなしの Misskey を Mastodon で判定、v2)、`misskey-oauth2-without-pkce-mastodon`(S256 なしのメタデータを Mastodon で使う)、`misskey-no-signin-mastodon-rate-limited`(Mastodon 側の 429 は `undetermined`) |
-| Mastodon 系 | `mastodon-pkce`(kmyblue、si.okin-jp.net で実測)、`mastodon-many-scopes`(scope 128 件まで)、`mastodon-metadata-other-host`(別ホストのエンドポイント)、`mastodon-metadata-http`(http のエンドポイントは採用しない)、`mastodon-public-home`、`misskey-error-on-mastodon-path`、`friendica`(ien.okin-jp.net で実測)、`pleroma`(現行、v2)、`pleroma-old`(v1)、`mitra`(text/plain の 401、v1)、`pixelfed`・`fedibird`(v2、メタデータなし)、`iceshrimp-net`(メタデータあり、PKCE なし)、`bridgy-fed`(api_versions)、`littlefedi`(metadata、実測)、`snapsmack`(v2、実測) |
+| Misskey 系 | `misskey-miauth`、`misskey-miauth-anonymous-timeline`(mi.okin-jp.net で実測)、`misskey-oauth2-only`、`misskey-oauth2-without-pkce`、`misskey-oauth2-other-host`(別ホストの認可基盤)、`misskey-no-signin`(Mastodon timeline も 404)、`misskey-and-mastodon`、`firefish`、`calckey`(Firefish の旧名、実測)、`meisskey`、Misskey フォークの実測(2026-12-07、いずれも `also_mastodon` で Mastodon 側が無い): `yojo-art`・`engawa`(Mastodon パスが Misskey 形式の 404)、`yoiyami`・`groundpolis-milkey`(text/plain の 404、NodeInfo 2.0)、`cluckey`(Mastodon パスが Misskey 形式の 401 で Mastodon とは数えない) |
+| 両 API | `seiran`(既定では Mastodon のパスを送らない)、`seiran-also-mastodon`(`also_mastodon` で `secondary`)、`also-mastodon-not-mastodon`(Mastodon timeline が 404)、`also-mastodon-rate-limited`(副の側の 429 は主判定を変えない)、`misskey-no-signin-mastodon`(サインインなしの Misskey を Mastodon で判定、v2)、`misskey-oauth2-without-pkce-mastodon`(S256 なしのメタデータを Mastodon で使う)、`misskey-no-signin-mastodon-rate-limited`(Mastodon 側の 429 は `undetermined`)、`pawkey`・`shorkey`(Sharkey のフォーク、実測。MiAuth で判定し、Misskey のメタデータから Mastodon 側を metadata の `secondary` に。`pawkey` は S256 あり、`shorkey` はなし) |
+| Mastodon 系 | `mastodon-pkce`(kmyblue、si.okin-jp.net で実測)、`mastodon-many-scopes`(scope 128 件まで)、`mastodon-metadata-other-host`(別ホストのエンドポイント)、`mastodon-metadata-http`(http のエンドポイントは採用しない)、`mastodon-public-home`、`misskey-error-on-mastodon-path`、`friendica`(ien.okin-jp.net で実測)、`pleroma`(現行、v2)、`pleroma-old`(v1)、`mitra`(text/plain の 401、v1)、`pixelfed`・`fedibird`(v2、メタデータなし)、`iceshrimp-net`(メタデータあり、PKCE なし)、`bridgy-fed`(api_versions)、`littlefedi`(metadata、実測)、`snapsmack`(v2、実測)、`letter`(v2、api_versions、実測)、`incestoma`(Akkoma 系、メタデータの場所が SPA の 200 HTML、v1、実測) |
 | IndieAuth | `indieauth`、`indieauth-link-header`、`indieauth-other-host`(別ホストへの委任)、`indieauth-micro-blog`、`indieauth-metadata-other-host`(別ホストのメタデータを取得)、`indieauth-metadata-http`、`indieauth-metadata-other-host-private`、`indieauth-metadata-other-host-rate-limited`、`microblogpub`(ホームページの indieauth-metadata、実測) |
 | 未対応 | `lemmy`、`peertube`、`spa-fallback` |
 | 判定保留・打ち切り | `rate-limited`、`server-error-on-mastodon`、`mastodon-metadata-rate-limited`、`mastodon-v2-instance-server-error`、`nodeinfo-error-unsupported`、`misskey-miauth-network-error`、`waf-403-html`、`snac` |

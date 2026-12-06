@@ -66,6 +66,15 @@ func verdict(h Host) string {
 	if s.RedirectTo != "" {
 		v += " → " + s.RedirectTo
 	}
+	if x := s.Secondary; x != nil {
+		v += "、secondary " + x.API
+		if len(x.SignIn) > 0 {
+			v += " / " + strings.Join(x.SignIn, ",")
+		}
+		if x.MastodonStage != "" {
+			v += "(" + x.MastodonStage + ")"
+		}
+	}
 	return v
 }
 
@@ -104,6 +113,12 @@ func Markdown(r Report) string {
 		}
 	}
 	fmt.Fprintf(&b, "\n- 実装名 %d(既知の名前・別名 %d 件と照合)、未知 %d、probe したホスト %d\n", r.Names, r.KnownNames, len(r.Unknown), r.Probed)
+	if names, _ := r.Options["names"].([]string); len(names) > 0 {
+		fmt.Fprintf(&b, "- 名前を指定した実行: %s(既知かどうかに関わらず対象)\n", strings.Join(names, ", "))
+	}
+	if am, _ := r.Options["also_mastodon"].(bool); am {
+		b.WriteString("- AlsoMastodon: Misskey でサインインが見つかったホストは Mastodon 側も probe し secondary に記録\n")
+	}
 	if len(r.Recheck) > 0 {
 		fmt.Fprintf(&b, "- 確認から期間が過ぎて再確認の候補に戻した既知の名前: %s\n", strings.Join(r.Recheck, ", "))
 	}

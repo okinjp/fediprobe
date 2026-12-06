@@ -36,7 +36,8 @@ type vecResponse struct {
 }
 
 type vecOptions struct {
-	NodeInfo bool `json:"nodeinfo"`
+	NodeInfo     bool `json:"nodeinfo"`
+	AlsoMastodon bool `json:"also_mastodon,omitempty"`
 }
 
 type vector struct {
@@ -137,7 +138,7 @@ func marshal(v any) []byte {
 }
 
 // buildDraft turns the exchanges of one probe into a draft vector.
-func buildDraft(name, swName string, s fediprobe.Server, tape []exchange) (vector, []string) {
+func buildDraft(name, swName string, s fediprobe.Server, tape []exchange, opts fediprobe.Options) (vector, []string) {
 	host := s.Host
 	var notes []string
 	responses := map[string]vecResponse{}
@@ -176,7 +177,7 @@ func buildDraft(name, swName string, s fediprobe.Server, tape []exchange) (vecto
 		desc += "。注意: " + strings.Join(notes, "、")
 	}
 	return vector{
-		Name: name, Description: desc, Options: vecOptions{NodeInfo: true},
+		Name: name, Description: desc, Options: vecOptions{NodeInfo: true, AlsoMastodon: opts.AlsoMastodon},
 		Now: s.CheckedAt.UTC().Format(time.RFC3339), Responses: responses, Default: defaultResponse,
 		Expect: exp,
 	}, notes
@@ -238,7 +239,7 @@ func replay(v vector, host, userAgent string) string {
 		Scheme: "https", UserAgent: userAgent, AllowPrivate: true,
 		Now: func() time.Time { return now },
 	}
-	s, err := p.Probe(context.Background(), host, fediprobe.Options{NodeInfo: true})
+	s, err := p.Probe(context.Background(), host, fediprobe.Options{NodeInfo: v.Options.NodeInfo, AlsoMastodon: v.Options.AlsoMastodon})
 	if err != nil {
 		return "probe: " + err.Error()
 	}

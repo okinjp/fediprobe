@@ -143,7 +143,12 @@ fediprobe -cache servers.json -stats         # 実装名 × API ごとのホス�
 go run ./cmd/fediprobe-discover -out discover-out
 go run ./cmd/fediprobe-discover -misskey-pages 10 -max-hosts 10   # 軽く試す
 go run ./cmd/fediprobe-discover -fedidb '' -misskey https://example.social  # Misskey 系だけ
+go run ./cmd/fediprobe-discover -names yojo-art,letter -also-mastodon  # 名前を指定して確かめる
 ```
+
+`-names` を付けると、指定した名前だけを候補にする(比較は上と同じ。FediDB の表示名・slug、Misskey の softwareName のどれかに当たればよい)。**指定した名前は known.json に入っていても対象にする**(確認済みの実装を明示的に確かめ直すため。known.json による除外と `-recheck` はこの実行では使わない)。どのソースにも無い名前はレポートに「not in sources」と出す。ホスト選び・ホスト数の上限・間隔などは名前を指定しないときと同じ。
+
+`-also-mastodon` は、Misskey でサインインが見つかったホストに Mastodon のパスも送り、`Server.Secondary` に記録する(コアの `Options.AlsoMastodon`)。下書きにも `options.also_mastodon` が入る。既定は無効(Misskey 系のホストに Mastodon のパスを送らない)。
 
 | フラグ | 既定 | 意味 |
 |---|---|---|
@@ -159,6 +164,8 @@ go run ./cmd/fediprobe-discover -fedidb '' -misskey https://example.social  # Mi
 | `-interval` | `1s` | リクエストの間隔(1 秒未満は不可) |
 | `-timeout` | `10s` | 1 リクエストのタイムアウト |
 | `-body-limit` | `65536` | 下書きに残す本文のバイト数 |
+| `-names` | 空(未知の名前すべて) | カンマ区切りの実装名。これだけを候補にする(known.json に入っていても対象) |
+| `-also-mastodon` | 無効 | Misskey でサインインが見つかったホストの Mastodon 側も probe し、secondary に記録する |
 
 配慮はコアと同じ: リクエストは 1 本ずつ、ソースへの問い合わせも probe も合わせて 1 秒に 1 本まで、UA は `fediprobe-survey/0.1 (+https://gitlab.com/okin-jp-group/fediprobe)`、非公開アドレスは拒否、リダイレクトは追わない、probe は 429・5xx で打ち切る(コアの `Prober` のまま。Mastodon のアプリ登録先は probe しない)。FediDB がエラー(429・5xx・パラメータの拒否など)を返したら、その回はそれ以上 FediDB に問い合わせない。接続するのはソースが返したホストと URL だけ(FediDB の `details_url`・`links.next` は FediDB と同じホストのときだけ使う)。
 
