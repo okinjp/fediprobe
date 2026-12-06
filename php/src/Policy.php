@@ -45,6 +45,23 @@ final class Policy
         return [$now->getTimestamp() - $s->checkedAt->getTimestamp() >= $ttl, $rec->nodeInfo->due($now)];
     }
 
+    /**
+     * Whether the features kept with a record (null: none) are asked again
+     * now. Features that are all yes or no are kept until the host is probed
+     * again; any unknown among them is kept for $undetermined only, counted
+     * from their checked_at.
+     */
+    public function featuresDue(?Features $f, \DateTimeImmutable $now): bool
+    {
+        if ($f === null) {
+            return true;
+        }
+        if ($f->customEmoji !== Server::UNKNOWN && $f->search !== Server::UNKNOWN) {
+            return false;
+        }
+        return $f->checkedAt === null || $now->getTimestamp() - $f->checkedAt->getTimestamp() >= $this->undetermined;
+    }
+
     /** How long a NodeInfo document is kept, given its Cache-Control. */
     public function documentTTL(string $cacheControl): int
     {

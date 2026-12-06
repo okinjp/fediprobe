@@ -1,6 +1,6 @@
 {
   "name": "indieauth-other-host",
-  "description": "IndieAuth: エンドポイントが別ホスト(委任)なら採用しない(エンドポイントは https で同じホストだけ)。other_host と記録し、未対応",
+  "description": "IndieAuth: rel=authorization_endpoint / token_endpoint が別ホスト(委任)でも https なら採用し、external: true を付ける",
   "responses": {
     "GET /": {
       "status": 200,
@@ -15,7 +15,7 @@
   },
   "expect": {
     "api": "",
-    "auth": "",
+    "auth": "indieauth",
     "oauth_metadata": false,
     "pkce_s256": false,
     "undetermined": false,
@@ -24,10 +24,17 @@
     "redirect_to": "",
     "software": "",
     "version": "",
+    "oauth": {
+      "source": "link",
+      "authorization_endpoint": "https://indieauth.example/auth",
+      "token_endpoint": "https://tokens.example/token",
+      "pkce_s256": false,
+      "external": true
+    },
     "probes": {
       "misskey_htl": "no",
       "mastodon_htl": "no",
-      "indieauth": "other_host"
+      "indieauth": "yes"
     },
     "requests": [
       "POST /api/notes/timeline",

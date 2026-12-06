@@ -4,7 +4,11 @@ declare(strict_types=1);
 
 namespace Fediprobe;
 
-/** Where an OAuth-style sign-in goes. Endpoints are https on the host itself only. */
+/**
+ * Where an OAuth-style sign-in goes. Endpoints are https URLs; they may be
+ * on another host (an authorization server the host delegates to), and
+ * then $external is set.
+ */
 final class OAuthServer
 {
     public const SOURCE_METADATA = 'metadata';
@@ -19,7 +23,35 @@ final class OAuthServer
         public string $registrationEndpoint = '',
         public array $scopes = [],
         public bool $pkceS256 = false,
+        /** an endpoint is on a host other than the probed one */
+        public bool $external = false,
     ) {
+    }
+
+    /** Whether an endpoint is on a host other than $host (canonical). */
+    public function isExternal(string $host): bool
+    {
+        foreach ([$this->authorizationEndpoint, $this->tokenEndpoint, $this->registrationEndpoint] as $e) {
+            $h = self::httpsHost($e);
+            if ($h !== null && $h !== $host) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The canonical host (SPEC.md section 1) of an absolute https URL, or null for anything else. */
+    public static function httpsHost(string $url): ?string
+    {
+        $u = $url === '' ? false : parse_url($url);
+        if ($u === false || strtolower($u['scheme'] ?? '') !== 'https' || ($u['host'] ?? '') === '') {
+            return null;
+        }
+        try {
+            return Host::canonical($u['host'], isset($u['port']) ? (string) $u['port'] : '');
+        } catch (\InvalidArgumentException) {
+            return null;
+        }
     }
 
     /** The Mastodon paths, for a host without metadata. */
@@ -39,6 +71,9 @@ final class OAuthServer
             $a['scopes'] = $this->scopes;
         }
         $a['pkce_s256'] = $this->pkceS256;
+        if ($this->external) {
+            $a['external'] = true;
+        }
         return $a;
     }
 
@@ -55,6 +90,7 @@ final class OAuthServer
             Json::str($a['registration_endpoint'] ?? null),
             Json::strs($a['scopes'] ?? null),
             ($a['pkce_s256'] ?? false) === true,
+            ($a['external'] ?? false) === true,
         );
     }
 }

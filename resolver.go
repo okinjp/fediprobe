@@ -78,7 +78,8 @@ func (r *Resolver) Resolve(ctx context.Context, input string) (Server, error) {
 
 // Features returns the host's Features (spec section 7), asking the host
 // once per probe of it: they are kept with the record until it is probed
-// again.
+// again. Features with an Unknown among them are kept for
+// Policy.Undetermined only, and then asked again (Policy.FeaturesDue).
 func (r *Resolver) Features(ctx context.Context, input string) (Server, error) {
 	host, err := NormalizeHost(input)
 	if err != nil {
@@ -86,7 +87,7 @@ func (r *Resolver) Features(ctx context.Context, input string) (Server, error) {
 	}
 	return r.once(ctx, "features "+host, func() (Server, error) {
 		s, err := r.resolve(ctx, host)
-		if err != nil || s.Features != nil {
+		if err != nil || !r.Policy.FeaturesDue(s.Features, r.now()) {
 			return s, err
 		}
 		p := *r.Prober

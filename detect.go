@@ -34,7 +34,7 @@ const (
 	Yes       = "yes"        // the endpoint answered as the feature does
 	No        = "no"         // 404, HTML, or a body of another shape
 	Unknown   = "unknown"    // network error, 5xx, 429, or a non-JSON 401/403 (WAF, challenge page)
-	OtherHost = "other_host" // the document points to another host, which is not asked
+	OtherHost = "other_host" // the NodeInfo document is on another host, which is not asked
 )
 
 // API families.
@@ -96,6 +96,7 @@ const (
 	metadataLimit = 16 << 10
 	stringLimit   = 200
 	arrayLimit    = 32
+	scopesLimit   = 128 // scopes_supported (kmyblue lists 32 and more)
 )
 
 // Server is what is known about one host. Its JSON is the Store's record
@@ -133,8 +134,9 @@ func (s Server) Preferred() string {
 	return s.SignIn[0]
 }
 
-// OAuthServer is where an OAuth-style sign-in goes. Endpoints are https on
-// the host itself only.
+// OAuthServer is where an OAuth-style sign-in goes. Endpoints are https
+// URLs; they may be on another host (an authorization server the host
+// delegates to), and then External is set.
 type OAuthServer struct {
 	Source                string   `json:"source"` // SourceMetadata | SourceConvention | SourceLink
 	AuthorizationEndpoint string   `json:"authorization_endpoint"`
@@ -142,6 +144,29 @@ type OAuthServer struct {
 	RegistrationEndpoint  string   `json:"registration_endpoint,omitempty"` // Mastodon app registration
 	Scopes                []string `json:"scopes,omitempty"`                // scopes_supported
 	PKCES256              bool     `json:"pkce_s256"`
+	// External: an endpoint is on a host other than the probed one.
+	External bool `json:"external,omitempty"`
+}
+
+// external reports whether an endpoint of o is on a host other than host.
+func (o *OAuthServer) external(host string) bool {
+	for _, e := range []string{o.AuthorizationEndpoint, o.TokenEndpoint, o.RegistrationEndpoint} {
+		if h, ok := httpsHost(e); ok && h != host {
+			return true
+		}
+	}
+	return false
+}
+
+// httpsHost is the canonical host (spec section 1) of an absolute https
+// URL; ok is false for anything else (http, relative, unreadable).
+func httpsHost(s string) (string, bool) {
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return "", false
+	}
+	h, err := canonicalHost(u.Host)
+	return h, err == nil
 }
 
 // Options select the optional parts of a probe.
@@ -383,6 +408,7 @@ func decide(s *Server, meta *oauthMeta, v2 *v2Instance, ia *OAuthServer) bool {
 		case pr[ProbeOAuthMeta] == Yes && meta.pkce:
 			s.SignIn = []string{AuthMisskeyOAuth2} // IndieAuth style: PKCE is mandatory there
 			s.OAuth = meta.server(s.Host, false)
+			s.OAuth.External = s.OAuth.external(s.Host)
 		default:
 			return pr[ProbeMiAuth] == Unknown || pr[ProbeOAuthMeta] == Unknown
 		}
@@ -393,6 +419,7 @@ func decide(s *Server, meta *oauthMeta, v2 *v2Instance, ia *OAuthServer) bool {
 		case pr[ProbeOAuthMeta] == Yes:
 			s.MastodonStage = StageMetadata
 			s.OAuth = meta.server(s.Host, true)
+			s.OAuth.External = s.OAuth.external(s.Host)
 		case pr[ProbeV2Instance] == Yes:
 			s.MastodonStage = StageV2
 			s.OAuth = convention(s.Host)
@@ -406,6 +433,7 @@ func decide(s *Server, meta *oauthMeta, v2 *v2Instance, ia *OAuthServer) bool {
 	case pr[ProbeIndieAuth] == Yes:
 		s.SignIn = []string{AuthIndieAuth}
 		s.OAuth = ia
+		s.OAuth.External = s.OAuth.external(s.Host)
 	default:
 		return pr[ProbeMisskeyHTL] == Unknown || pr[ProbeMastodonHTL] == Unknown || pr[ProbeIndieAuth] == Unknown
 	}
@@ -460,10 +488,11 @@ func (r *probeRun) step(probes map[string]string, name string, f func() string) 
 }
 
 type response struct {
-	st   int
-	body []byte
-	hdr  http.Header
-	out  string // "" when the answer is to be read; otherwise the outcome
+	st      int
+	body    []byte
+	hdr     http.Header
+	out     string // "" when the answer is to be read; otherwise the outcome
+	refused bool   // reqOther: the other host has non-public addresses only
 }
 
 type reqOpts struct {
@@ -474,13 +503,26 @@ type reqOpts struct {
 	headers map[string]string // e.g. conditional request headers
 }
 
-// req sends one request and classifies the answer (spec section 3).
+// req sends one request to the probed host and classifies the answer (spec
+// section 3).
 func (r *probeRun) req(method, path string, o reqOpts) response {
+	return r.send(method, r.p.Scheme+"://"+r.host+path, o, false)
+}
+
+// reqOther sends one request to another host (an IndieAuth metadata
+// document) under the same limits (spec section 2). A non-public address
+// there does not refuse the probed host: refused is set on the response
+// instead. Its redirects are not recorded as redirect_to.
+func (r *probeRun) reqOther(method, rawURL string, o reqOpts) response {
+	return r.send(method, rawURL, o, true)
+}
+
+func (r *probeRun) send(method, rawURL string, o reqOpts, other bool) response {
 	var rd io.Reader
 	if o.body != "" {
 		rd = strings.NewReader(o.body)
 	}
-	req, err := http.NewRequestWithContext(r.ctx, method, r.p.Scheme+"://"+r.host+path, rd)
+	req, err := http.NewRequestWithContext(r.ctx, method, rawURL, rd)
 	if err != nil {
 		return response{out: No}
 	}
@@ -503,6 +545,9 @@ func (r *probeRun) req(method, path string, o reqOpts) response {
 	resp, err := r.p.Client.Do(req)
 	if err != nil {
 		if errors.Is(err, ErrNonPublic) {
+			if other {
+				return response{out: Unknown, refused: true}
+			}
 			r.stopped, r.refused = true, true
 			return response{out: Unknown}
 		}
@@ -530,7 +575,9 @@ func (r *probeRun) req(method, path string, o reqOpts) response {
 	case st >= 500:
 		return r.stop(ReasonServerError, res)
 	case st >= 300 && st < 400:
-		r.noteRedirect(resp.Header.Get("Location"))
+		if !other {
+			r.noteRedirect(resp.Header.Get("Location"))
+		}
 		res.out = No // redirects are not followed
 	}
 	if res.out != "" || o.raw {
@@ -656,8 +703,8 @@ func (m *oauthMeta) server(host string, mastodon bool) *OAuthServer {
 	return o
 }
 
-// oauthMeta reads RFC 8414 metadata. Endpoints must be https on the host
-// itself; metadata pointing elsewhere is OtherHost.
+// oauthMeta reads RFC 8414 metadata. Endpoints must be https URLs, on any
+// host; metadata whose endpoints are not is No.
 func (r *probeRun) oauthMeta() (string, *oauthMeta) {
 	res := r.req(http.MethodGet, "/.well-known/oauth-authorization-server", reqOpts{})
 	if res.out != "" {
@@ -677,10 +724,10 @@ func (r *probeRun) oauthMeta() (string, *oauthMeta) {
 	if m.auth == "" || m.token == "" {
 		return No, nil
 	}
-	if !r.sameHTTPS(m.auth) || !r.sameHTTPS(m.token) {
-		return OtherHost, nil
+	if !isHTTPS(m.auth) || !isHTTPS(m.token) {
+		return No, nil
 	}
-	if !r.sameHTTPS(m.apps) {
+	if !isHTTPS(m.apps) {
 		m.apps = ""
 	}
 	for _, x := range strs(raw.Methods, 0) {
@@ -688,14 +735,20 @@ func (r *probeRun) oauthMeta() (string, *oauthMeta) {
 			m.pkce = true
 		}
 	}
-	m.scopes = strs(raw.Scopes, arrayLimit)
+	m.scopes = strs(raw.Scopes, scopesLimit)
 	return Yes, m
 }
 
-// sameHTTPS: an https URL on the probed host.
-func (r *probeRun) sameHTTPS(s string) bool {
-	u, err := url.Parse(s)
-	return err == nil && u.Scheme == "https" && strings.EqualFold(u.Host, r.host)
+// isHTTPS: an absolute https URL, on any host.
+func isHTTPS(s string) bool {
+	_, ok := httpsHost(s)
+	return ok
+}
+
+// sameHost: an https URL on the probed host.
+func (r *probeRun) sameHost(s string) bool {
+	h, ok := httpsHost(s)
+	return ok && h == r.host
 }
 
 type v2Instance struct {

@@ -24,11 +24,12 @@ Fediverse サーバーが話す API(Misskey / Mastodon)とログイン方式(MiA
 | Misskey API + MiAuth | `POST /api/notes/timeline`(limit 1、トークンなし)、`POST /api/miauth/{uuid}/check` の 2 本 |
 | Misskey API、MiAuth なし | 上 + `/.well-known/oauth-authorization-server` の 3 本 |
 | Mastodon API | Misskey timeline(404)、`GET /api/v1/timelines/home`、OAuth メタデータの 3 本。メタデータが無ければ + `GET /api/v2/instance` |
-| IndieAuth / どちらでもない | timeline 2 本 + ホームページ `GET /`(先頭 64 KiB。IndieAuth メタデータがあれば + 1 本) |
+| IndieAuth / どちらでもない | timeline 2 本 + ホームページ `GET /`(先頭 64 KiB。IndieAuth メタデータがあれば + 1 本。別ホストのメタデータも同じ制限で 1 回だけ取る) |
 
 - Mastodon のアプリ登録(`POST /api/v1/apps`)は probe しない。最初のログイン時の登録がその確認になる。Misskey と分かったサーバーには Mastodon のパスを投げない
 - NodeInfo は求められたときだけ最後に読む。Resolver では文書を 1 日(`Cache-Control: max-age` が長ければ最長 7 日)、`/.well-known/nodeinfo` を max-age(既定・上限 7 日)のあいだ再利用し、ETag / Last-Modified があれば条件付きで取る。失敗したら 1 時間は取り直さない
-- 機能(絵文字・検索)は求められたときだけ 2 本。結果は次の再 probe まで再利用する
+- 機能(絵文字・検索)は求められたときだけ 2 本。結果は次の再 probe まで再利用する(`unknown` を含むときは 1 時間で問い合わせ直す)
+- 認可・トークンのエンドポイントは https なら別ホストでも採用し(独自ドメインの Micro.blog、別ホストの認可基盤)、そのときは `oauth.external: true` を付ける
 - 429・5xx・接続エラーでその場で打ち切る(`undetermined`)
 - `Resolver` が結果をホスト単位で再利用する(`DefaultPolicy`: 方式が決まった 7 日、未対応 1 日、判定保留 1 時間)。記録どおりの方式でログインが失敗したら `Invalidate` で報告し、次の `Resolve` で probe し直す。同じホストへの同時の問い合わせは 1 回の probe にまとめる(Go)
 - ループバック・プライベート・リンクローカル宛てには接続しない(`non_public`、記録もしない。LAN 内のサーバーは明示したときだけ許可)。リダイレクトは追わず、別ホストへの `Location` は `redirect_to` に記録する。SPA の 200 HTML や WAF の 403 HTML を誤認しないよう JSON の形まで確かめる
@@ -115,5 +116,5 @@ fediprobe -cache servers.json -stats         # 実装名 × API ごとのホス�
 | ホスト | 実装名(記録のみ) | API | 段階 | ログイン | エンドポイント | PKCE |
 |---|---|---|---|---|---|---|
 | mi.okin-jp.net | cheripia 1.14.0 | misskey | — | miauth | — | — |
-| si.okin-jp.net | kmyblue 4.7.7+kmyblue.25.8-lts | mastodon | metadata | mastodon-oauth | メタデータ(scope 32 件で打ち切り) | あり |
+| si.okin-jp.net | kmyblue 4.7.7+kmyblue.25.8-lts | mastodon | metadata | mastodon-oauth | メタデータ(実測時は scope を 32 件で打ち切っていた。今は 128 件まで取る) | あり |
 | ien.okin-jp.net | friendica 2026.08-rc-1610 | mastodon | v2(`/api/v2/instance` は `2.8.0 (compatible; Friendica 2026.08-rc)`) | mastodon-oauth | 慣例(メタデータは `no`) | なし |

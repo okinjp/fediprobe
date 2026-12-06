@@ -13,6 +13,27 @@
       "checked_at": "2026-12-06T00:00:00Z",
       "first_seen": "2026-12-06T00:00:00Z"
     },
+    "blog.example": {
+      "host": "blog.example",
+      "status": "ok",
+      "sign_in": [
+        "indieauth"
+      ],
+      "oauth": {
+        "source": "link",
+        "authorization_endpoint": "https://micro.blog/indieauth/auth",
+        "token_endpoint": "https://micro.blog/indieauth/token",
+        "pkce_s256": false,
+        "external": true
+      },
+      "probes": {
+        "indieauth": "yes",
+        "mastodon_htl": "no",
+        "misskey_htl": "no"
+      },
+      "checked_at": "2026-12-06T00:00:00Z",
+      "first_seen": "2026-12-06T00:00:00Z"
+    },
     "mastodon.example": {
       "host": "mastodon.example",
       "status": "ok",

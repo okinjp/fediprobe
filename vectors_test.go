@@ -4,14 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -40,6 +43,7 @@ type vector struct {
 		AllowPrivate bool `json:"allow_private"`
 	} `json:"options"`
 	PrivateAddress bool                   `json:"private_address"`
+	PrivateHosts   []string               `json:"private_hosts"`
 	Now            string                 `json:"now"`
 	Previous       json.RawMessage        `json:"previous"`
 	Responses      map[string]vecResponse `json:"responses"`
@@ -100,6 +104,7 @@ func TestVectors(t *testing.T) {
 func runVector(t *testing.T, v vector) {
 	var mu sync.Mutex
 	var got []string
+	var host string // the test server's host:port, the probed host
 	gotHeaders := map[string]http.Header{}
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
@@ -111,6 +116,9 @@ func runVector(t *testing.T, v vector) {
 		}
 		if r.URL.RawQuery != "" {
 			path += "?" + r.URL.RawQuery
+		}
+		if r.Host != host {
+			path = "https://" + r.Host + path // another host, routed to the test server
 		}
 		key := r.Method + " " + path
 		mu.Lock()
@@ -131,7 +139,7 @@ func runVector(t *testing.T, v vector) {
 			}
 			return
 		}
-		sub := func(s string) string { return strings.ReplaceAll(s, "{host}", r.Host) }
+		sub := func(s string) string { return strings.ReplaceAll(s, "{host}", host) }
 		if res.ContentType != "" {
 			w.Header().Set("Content-Type", res.ContentType)
 		}
@@ -148,7 +156,7 @@ func runVector(t *testing.T, v vector) {
 	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	srv.StartTLS()
 	defer srv.Close()
-	host := strings.TrimPrefix(srv.URL, "https://")
+	host = strings.TrimPrefix(srv.URL, "https://")
 
 	var p *Prober
 	if v.PrivateAddress {
@@ -159,6 +167,21 @@ func runVector(t *testing.T, v vector) {
 		p = &Prober{Client: srv.Client(), Scheme: "https", UserAgent: "fediprobe-test"}
 		p.Client.Timeout = 5 * time.Second
 		p.Client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	// Every host is served by the test server (its certificate covers
+	// example.com and *.example.com); a host in private_hosts is refused
+	// as a non-public address unless allowed.
+	tr := p.Client.Transport.(*http.Transport)
+	dial := tr.DialContext
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		name, _, _ := net.SplitHostPort(addr)
+		if slices.Contains(v.PrivateHosts, name) && !v.Options.AllowPrivate {
+			return nil, fmt.Errorf("%w: %s", ErrNonPublic, name)
+		}
+		return dial(ctx, network, srv.Listener.Addr().String())
 	}
 	p.AllowPrivate = v.Options.AllowPrivate
 	nowS := v.Now

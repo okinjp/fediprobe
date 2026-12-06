@@ -42,7 +42,9 @@ final class Resolver
 
     /**
      * The host's features (spec section 7), asked once per probe of the
-     * host: they are kept with the record until it is probed again.
+     * host: they are kept with the record until it is probed again. Features
+     * with an unknown among them are kept for the Policy's undetermined
+     * interval only, and then asked again (Policy::featuresDue).
      *
      * @throws \InvalidArgumentException|NonPublic
      */
@@ -50,7 +52,7 @@ final class Resolver
     {
         $host = Host::normalize($input);
         $s = $this->resolveHost($host);
-        if ($s->features !== null) {
+        if (!$this->policy->featuresDue($s->features, $this->now())) {
             return $s;
         }
         $s = $this->prober->features($s, $this->now());

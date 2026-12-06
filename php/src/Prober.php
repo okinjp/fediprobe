@@ -207,6 +207,7 @@ final class Prober
             } elseif ($p(Server::PROBE_OAUTH_META) === Server::YES && $meta['pkce']) {
                 $s->signIn = [Server::AUTH_MISSKEY_OAUTH2]; // PKCE is mandatory there
                 $s->oauth = self::metaServer($s->host, $meta, false);
+                $s->oauth->external = $s->oauth->isExternal($s->host);
             } else {
                 return $p(Server::PROBE_MIAUTH) === Server::UNKNOWN || $p(Server::PROBE_OAUTH_META) === Server::UNKNOWN;
             }
@@ -216,6 +217,7 @@ final class Prober
             if ($p(Server::PROBE_OAUTH_META) === Server::YES) {
                 $s->mastodonStage = Server::STAGE_METADATA;
                 $s->oauth = self::metaServer($s->host, $meta, true);
+                $s->oauth->external = $s->oauth->isExternal($s->host);
             } else {
                 $s->mastodonStage = $p(Server::PROBE_V2_INSTANCE) === Server::YES ? Server::STAGE_V2 : Server::STAGE_V1;
                 $s->oauth = OAuthServer::convention($s->host);
@@ -226,6 +228,7 @@ final class Prober
         } elseif ($p(Server::PROBE_INDIEAUTH) === Server::YES) {
             $s->signIn = [Server::AUTH_INDIEAUTH];
             $s->oauth = $ia;
+            $s->oauth->external = $ia->isExternal($s->host);
         } else {
             return $p(Server::PROBE_MISSKEY_HTL) === Server::UNKNOWN || $p(Server::PROBE_MASTODON_HTL) === Server::UNKNOWN
                 || $p(Server::PROBE_INDIEAUTH) === Server::UNKNOWN;
@@ -323,7 +326,7 @@ final class Prober
         return $r['st'] === 200 && is_array($r['v']) ? Server::YES : Server::NO;
     }
 
-    /** RFC 8414 metadata; endpoints must be https on the host itself (else other_host). */
+    /** RFC 8414 metadata; endpoints must be https URLs, on any host (else no). */
     private function oauthMeta(): array
     {
         $r = $this->request('GET', '/.well-known/oauth-authorization-server', []);
@@ -336,14 +339,14 @@ final class Prober
         if ($r['st'] !== 200 || $v === null || $m['auth'] === '' || $m['token'] === '') {
             return [Server::NO, null];
         }
-        if (!$this->sameHTTPS($m['auth']) || !$this->sameHTTPS($m['token'])) {
-            return [Server::OTHER_HOST, null];
+        if (!self::isHTTPS($m['auth']) || !self::isHTTPS($m['token'])) {
+            return [Server::NO, null];
         }
-        if (!$this->sameHTTPS($m['apps'])) {
+        if (!self::isHTTPS($m['apps'])) {
             $m['apps'] = '';
         }
         $m['pkce'] = in_array('S256', Json::strs($v['code_challenge_methods_supported'] ?? null), true);
-        $m['scopes'] = Json::strs($v['scopes_supported'] ?? null, Json::ARRAY_LIMIT);
+        $m['scopes'] = Json::strs($v['scopes_supported'] ?? null, Json::SCOPES_LIMIT);
         return [Server::YES, $m];
     }
 
@@ -428,47 +431,54 @@ final class Prober
                 $add($rel, $href);
             }
         }
-        $otherMeta = false;
-        if (($m = $rels['indieauth-metadata'] ?? '') !== '') {
-            if ($this->sameHTTPS($m)) {
-                return $this->indieAuthMeta($m);
+        // The metadata document, when it is an https URL: on the host itself
+        // through request(), on another host fetched once under the same
+        // limits. An http one is not fetched. Another host that has
+        // non-public addresses only is like no metadata: the rels are used.
+        $m = $rels['indieauth-metadata'] ?? '';
+        if (self::isHTTPS($m)) {
+            [$v, $o, $refused] = $this->indieAuthMeta($m);
+            if (!$refused) {
+                return [$v, $o];
             }
-            $otherMeta = true; // fall back to the rels
         }
         $a = $rels['authorization_endpoint'] ?? '';
         $t = $rels['token_endpoint'] ?? '';
-        if ($a === '' || $t === '') {
-            return [$otherMeta ? Server::OTHER_HOST : Server::NO, null];
-        }
-        if (!$this->sameHTTPS($a) || !$this->sameHTTPS($t)) {
-            return [Server::OTHER_HOST, null];
+        if (!self::isHTTPS($a) || !self::isHTTPS($t)) {
+            return [Server::NO, null]; // missing, or not https
         }
         return [Server::YES, new OAuthServer(OAuthServer::SOURCE_LINK, $a, $t)];
     }
 
+    /** The IndieAuth metadata document at $url (https); refused: on another host with non-public addresses only. */
     private function indieAuthMeta(string $url): array
     {
         $u = parse_url($url);
-        $path = ($u['path'] ?? '') === '' ? '/' : $u['path'];
-        if (isset($u['query'])) {
-            $path .= '?' . $u['query'];
+        if (OAuthServer::httpsHost($url) === $this->host) {
+            $path = ($u['path'] ?? '') === '' ? '/' : $u['path'];
+            if (isset($u['query'])) {
+                $path .= '?' . $u['query'];
+            }
+            $r = $this->request('GET', $path, []);
+        } else {
+            $hash = strpos($url, '#');
+            $r = $this->request('GET', $hash === false ? $url : substr($url, 0, $hash), ['other' => true]);
+            if ($r['refused']) {
+                return ['', null, true];
+            }
         }
-        $r = $this->request('GET', $path, []);
         if ($r['out'] !== '') {
-            return [$r['out'], null];
+            return [$r['out'], null, false];
         }
         $v = Json::arr($r['v']);
         $a = Json::str($v['authorization_endpoint'] ?? null);
         $t = Json::str($v['token_endpoint'] ?? null);
-        if ($r['st'] !== 200 || $a === '' || $t === '') {
-            return [Server::NO, null];
-        }
-        if (!$this->sameHTTPS($a) || !$this->sameHTTPS($t)) {
-            return [Server::OTHER_HOST, null];
+        if ($r['st'] !== 200 || !self::isHTTPS($a) || !self::isHTTPS($t)) {
+            return [Server::NO, null, false]; // also endpoints that are missing or not https
         }
         return [Server::YES, new OAuthServer(OAuthServer::SOURCE_METADATA, $a, $t, '',
-            Json::strs($v['scopes_supported'] ?? null, Json::ARRAY_LIMIT),
-            in_array('S256', Json::strs($v['code_challenge_methods_supported'] ?? null), true))];
+            Json::strs($v['scopes_supported'] ?? null, Json::SCOPES_LIMIT),
+            in_array('S256', Json::strs($v['code_challenge_methods_supported'] ?? null), true)), false];
     }
 
     /** Resolves $href against https://host/. */
@@ -483,15 +493,10 @@ final class Prober
         };
     }
 
-    /** An https URL on the probed host. */
-    private function sameHTTPS(string $url): bool
+    /** An absolute https URL, on any host. */
+    private static function isHTTPS(string $url): bool
     {
-        $u = $url === '' ? false : parse_url($url);
-        if ($u === false || strtolower($u['scheme'] ?? '') !== 'https' || !isset($u['host'])) {
-            return false;
-        }
-        $h = $u['host'] . (isset($u['port']) ? ':' . $u['port'] : '');
-        return strcasecmp($h, $this->host) === 0;
+        return OAuthServer::httpsHost($url) !== null;
     }
 
     /**
@@ -628,8 +633,13 @@ final class Prober
      * 'out' is '' when the answer is to be read (then 'v' is the decoded
      * JSON, or nothing with 'raw' / limit -1); otherwise it is the outcome.
      *
-     * @param array{body?:?string,accept?:string,limit?:int,raw?:bool,headers?:array<string,string>} $o
-     * @return array{st:int,v:mixed,out:string,body:string,ct:string,hdr:array<string,list<string>>,h:\Closure(string):string}
+     * With 'other', $path is a full URL on another host (an IndieAuth
+     * metadata document), sent under the same limits: a non-public address
+     * there sets 'refused' instead of refusing the probed host, and its
+     * redirects are not recorded as redirect_to.
+     *
+     * @param array{body?:?string,accept?:string,limit?:int,raw?:bool,headers?:array<string,string>,other?:bool} $o
+     * @return array{st:int,v:mixed,out:string,body:string,ct:string,hdr:array<string,list<string>>,h:\Closure(string):string,refused:bool}
      */
     private function request(string $method, string $path, array $o): array
     {
@@ -642,10 +652,15 @@ final class Prober
             $headers['User-Agent'] = $this->userAgent;
         }
         $headers += $o['headers'] ?? [];
-        $res = ['st' => 0, 'v' => null, 'out' => '', 'body' => '', 'ct' => '', 'hdr' => []];
+        $other = !empty($o['other']);
+        $res = ['st' => 0, 'v' => null, 'out' => '', 'body' => '', 'ct' => '', 'hdr' => [], 'refused' => false];
         try {
-            $r = $this->transport->send($method, $this->scheme . '://' . $this->host . $path, $body, $headers);
+            $r = $this->transport->send($method, $other ? $path : $this->scheme . '://' . $this->host . $path, $body, $headers);
         } catch (NonPublic) {
+            if ($other) {
+                $res['refused'] = true;
+                return self::withH($res, Server::UNKNOWN);
+            }
             $this->stopped = $this->refused = true;
             return self::withH($res, Server::UNKNOWN);
         } catch (NetworkError) {
@@ -666,7 +681,9 @@ final class Prober
             return $this->stop(Server::REASON_SERVER_ERROR, $res);
         }
         if ($st >= 300 && $st < 400) {
-            $this->noteRedirect($r->header('location'));
+            if (!$other) {
+                $this->noteRedirect($r->header('location'));
+            }
             return self::withH($res, Server::NO); // redirects are not followed
         }
         if (!empty($o['raw'])) {

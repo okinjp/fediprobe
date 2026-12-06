@@ -9,6 +9,8 @@ final class Json
 {
     public const STRING_LIMIT = 200;
     public const ARRAY_LIMIT = 32;
+    /** scopes_supported (kmyblue lists 32 and more) */
+    public const SCOPES_LIMIT = 128;
     public const FLAGS = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR;
 
     /** @return array<string,mixed>|null an object's properties */

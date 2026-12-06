@@ -304,3 +304,31 @@ func friendicaLike(w http.ResponseWriter, r *http.Request) {
 		writeHTML(w, 404)
 	}
 }
+
+// External compares canonical hosts (spec section 1): :443, a trailing dot,
+// upper case and non-ASCII labels do not make an endpoint external.
+func TestExternal(t *testing.T) {
+	for _, c := range []struct {
+		host, endpoint string
+		want           bool
+	}{
+		{"example.com", "https://example.com/auth", false},
+		{"example.com", "HTTPS://Example.COM:443/auth", false},
+		{"example.com", "https://example.com./auth", false},
+		{"xn--r8jz45g.jp", "https://例え.jp/auth", false},
+		{"example.com:8443", "https://example.com:8443/auth", false},
+		{"example.com", "https://example.com:8443/auth", true},
+		{"example.com", "https://auth.example.com/auth", true},
+		{"example.com", "https://micro.blog/indieauth/auth", true},
+	} {
+		o := &OAuthServer{AuthorizationEndpoint: c.endpoint, TokenEndpoint: "https://" + c.host + "/token"}
+		if got := o.external(c.host); got != c.want {
+			t.Errorf("%s on %s: external = %v, want %v", c.endpoint, c.host, got, c.want)
+		}
+	}
+	for _, s := range []string{"http://example.com/auth", "/auth", "", "https:///auth"} {
+		if isHTTPS(s) {
+			t.Errorf("isHTTPS(%q)", s)
+		}
+	}
+}

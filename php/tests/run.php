@@ -40,20 +40,26 @@ final class VectorTransport implements Transport
     /** @var array<string,array<string,string>> */
     public array $headers = [];
 
-    public function __construct(private array $v)
+    /** @param string $target the probed host; requests to other hosts are keyed by their full URL */
+    public function __construct(private array $v, private string $target = 'vector.example:8443')
     {
     }
 
     public function send(string $method, string $url, ?string $body, array $headers): Response
     {
-        if (!empty($this->v['private_address']) && empty($this->v['options']['allow_private'])) {
+        $u = parse_url($url);
+        $hp = $u['host'] . (isset($u['port']) ? ':' . $u['port'] : '');
+        if (empty($this->v['options']['allow_private'])
+            && (!empty($this->v['private_address']) || in_array($u['host'], $this->v['private_hosts'] ?? [], true))) {
             throw new NonPublic('loopback'); // what CurlTransport does for a non-public address
         }
-        $u = parse_url($url);
-        $path = $u['path'];
+        $path = $u['path'] ?? '/';
         if (str_starts_with($path, '/api/miauth/')) {
             check((bool) preg_match(UUID_PATH, $path), "{$this->v['name']}: MiAuth session is a UUID v4 ($path)");
             $path = '/api/miauth/{uuid}/check';
+        }
+        if ($hp !== $this->target) {
+            $path = 'https://' . $hp . $path; // another host
         }
         $key = $method . ' ' . $path . (isset($u['query']) ? '?' . $u['query'] : '');
         $this->got[] = $key;
@@ -63,8 +69,7 @@ final class VectorTransport implements Transport
         if (!empty($r['network_error'])) {
             throw new NetworkError('connection reset');
         }
-        $host = $u['host'] . (isset($u['port']) ? ':' . $u['port'] : '');
-        $sub = fn (string $s) => str_replace('{host}', $host, $s);
+        $sub = fn (string $s) => str_replace('{host}', $this->target, $s);
         $h = [];
         if (($r['content_type'] ?? '') !== '') {
             $h['content-type'] = [$r['content_type']];
@@ -76,6 +81,32 @@ final class VectorTransport implements Transport
             $h[strtolower($k)] = [$sub($val)];
         }
         return new Response($r['status'], $r['content_type'] ?? '', $sub($r['body'] ?? ''), $h);
+    }
+}
+
+/**
+ * For the CurlTransport run: a request to another host than the test
+ * server goes to the test server, with that host in X-Fediprobe-Host (the
+ * router keys it by its full URL); a host in private_hosts is refused.
+ */
+final class OtherHostTransport implements Transport
+{
+    public function __construct(private Transport $inner, private array $v, private string $target)
+    {
+    }
+
+    public function send(string $method, string $url, ?string $body, array $headers): Response
+    {
+        $u = parse_url($url);
+        $hp = $u['host'] . (isset($u['port']) ? ':' . $u['port'] : '');
+        if ($hp === $this->target) {
+            return $this->inner->send($method, $url, $body, $headers);
+        }
+        if (in_array($u['host'], $this->v['private_hosts'] ?? [], true) && empty($this->v['options']['allow_private'])) {
+            throw new NonPublic('fediprobe: non-public address: ' . $u['host']);
+        }
+        $local = 'http://' . $this->target . ($u['path'] ?? '/') . (isset($u['query']) ? '?' . $u['query'] : '');
+        return $this->inner->send($method, $local, $body, $headers + ['X-Fediprobe-Host' => $hp]);
     }
 }
 
@@ -224,6 +255,7 @@ foreach ($vectors as $f) {
         }
         return $h;
     };
+    $curl = new OtherHostTransport($curl, $v, "localhost:$port");
     runVector($v, "localhost:$port", new Prober($curl, 'fediprobe-test', 'http', $clock($v)), $log, $hdrs, 'curl');
 }
 proc_terminate($proc);
@@ -262,6 +294,18 @@ $a = spec('addresses.json');
 check($a['blocked'] === Host::BLOCKED, 'Host::BLOCKED matches spec/addresses.json');
 foreach ($a['cases'] as $ip => $want) {
     check(Host::isPublic((string) $ip) === $want, "isPublic $ip, want " . var_export($want, true));
+}
+
+// external endpoints compare canonical hosts (the same cases as the Go TestExternal)
+foreach ([['example.com', 'https://example.com/auth', false], ['example.com', 'HTTPS://Example.COM:443/auth', false],
+    ['example.com', 'https://example.com./auth', false], ['xn--r8jz45g.jp', 'https://例え.jp/auth', false],
+    ['example.com:8443', 'https://example.com:8443/auth', false], ['example.com', 'https://example.com:8443/auth', true],
+    ['example.com', 'https://auth.example.com/auth', true], ['example.com', 'https://micro.blog/indieauth/auth', true]] as [$h, $e, $want]) {
+    $o = new Fediprobe\OAuthServer('metadata', $e, "https://$h/token");
+    check($o->isExternal($h) === $want, "external $e on $h, want " . var_export($want, true));
+}
+foreach (['http://example.com/auth', '/auth', '', 'https:///auth'] as $u) {
+    check(Fediprobe\OAuthServer::httpsHost($u) === null, "not an https URL: $u");
 }
 
 // 5. policy
@@ -306,7 +350,7 @@ foreach ($ps['cases'] as $pc) {
 // 6. resolver + stores
 $mk = json_decode((string) file_get_contents(SPEC . '/vectors/nodeinfo-recorded.json'), true);
 foreach (['memory' => new MemoryStore(), 'file' => new FileStore(sys_get_temp_dir() . '/fediprobe-' . bin2hex(random_bytes(4)) . '.json')] as $kind => $store) {
-    $t = new VectorTransport($mk);
+    $t = new VectorTransport($mk, 'vector.example');
     $clock = Time::parse('2026-12-01T00:00:00Z');
     $t0 = $clock;
     $r = new Resolver(new Prober($t), $store, new Policy(), function () use (&$clock) { return $clock; });
@@ -333,7 +377,7 @@ foreach (['memory' => new MemoryStore(), 'file' => new FileStore(sys_get_temp_di
 }
 // features through the resolver
 $ff = json_decode((string) file_get_contents(SPEC . '/vectors/firefish.json'), true);
-$t = new VectorTransport($ff);
+$t = new VectorTransport($ff, 'vector.example');
 $r = new Resolver(new Prober($t), new MemoryStore(), new Policy(), fn () => Time::parse('2026-12-06T00:00:00Z'));
 $s1 = $r->features('vector.example');
 $s2 = $r->features('vector.example');

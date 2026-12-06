@@ -33,7 +33,7 @@ type Server struct {
     RedirectTo         string            `json:"redirect_to,omitempty"`          // 追わなかったリダイレクト先のホスト
     Info               *Info             `json:"info,omitempty"`
     Features           *Features         `json:"features,omitempty"`
-    Probes             map[string]string `json:"probes"`                         // probe 名 → Yes | No | Unknown | OtherHost
+    Probes             map[string]string `json:"probes"`                         // probe 名 → Yes | No | Unknown | OtherHost(OtherHost は nodeinfo だけ)
     CheckedAt          time.Time         `json:"checked_at,omitzero"`
     Cached             bool              `json:"cached,omitempty"`               // 相手に問い合わせず記録を返した
 }
@@ -45,8 +45,9 @@ type OAuthServer struct {
     AuthorizationEndpoint string   `json:"authorization_endpoint"`
     TokenEndpoint         string   `json:"token_endpoint"`
     RegistrationEndpoint  string   `json:"registration_endpoint,omitempty"` // Mastodon のアプリ登録先
-    Scopes                []string `json:"scopes,omitempty"`                // scopes_supported(32 件まで)
+    Scopes                []string `json:"scopes,omitempty"`                // scopes_supported(128 件まで)
     PKCES256              bool     `json:"pkce_s256"`
+    External              bool     `json:"external,omitempty"`              // エンドポイントのどれかが対象ホストと別ホスト
 }
 
 type Info struct {
@@ -70,7 +71,7 @@ type Features struct {
 
 定数: probe の結果 `Yes` `No` `Unknown` `OtherHost`、`APIMisskey` `APIMastodon`、`AuthMiAuth` `AuthMisskeyOAuth2` `AuthMastodonOAuth` `AuthIndieAuth`、`StatusOK` `StatusUndetermined`、`ReasonBlocked` `ReasonRateLimited` `ReasonServerError` `ReasonNetwork`、`StageV1` `StageV2` `StageMetadata` `StageAPIVersions`、`SourceMetadata` `SourceConvention` `SourceLink`、probe 名 `ProbeMisskeyHTL` `ProbeMiAuth` `ProbeMastodonHTL` `ProbeOAuthMeta` `ProbeV2Instance` `ProbeIndieAuth` `ProbeNodeInfo`。
 
-エンドポイントは **https で対象ホストと同じホストのものだけ**入る。アプリがクライアント情報やコードを別ホストへ送らないようにするため。
+エンドポイントは **https の絶対 URL だけ**入る(http のものは採用しない)。認可基盤が別ホストにある構成(独自ドメインの Micro.blog、indieauth.com への委任、Mastodon・Misskey のメタデータが別ホストを指す)も採用し、そのときは `External` が `true` になる(ホストは SPEC 1 節の正規化の後で比べる)。アプリは `External` を見て、クライアント情報やコードを別ホストへ送ることを利用者に示すか、許可するかを決める。別ホストへ fediprobe が送るのは、別ホストを指す IndieAuth メタデータ文書の 1 本だけ(対象ホストと同じ接続制限。SPEC 2・4 節)。
 
 ### 入力
 
@@ -136,7 +137,7 @@ func (r *Resolver) Invalidate(ctx context.Context, input, reason string) error
 ```
 
 - `Resolve` は入力を `NormalizeHost` で正規化し、記録が新しければ問い合わせずに返す(`Cached: true`)。期限が来ていれば probe し直し、NodeInfo だけ期限なら NodeInfo だけを条件付きで確かめる(SPEC 8 節)。エラーは入力の誤り、`ErrNonPublic`、Store のエラー
-- `Features` は `Resolve` してから、記録に features が無いときだけ問い合わせて記録する。次の再 probe まで保持する
+- `Features` は `Resolve` してから、記録に features が無いときだけ問い合わせて記録する。次の再 probe まで保持する。ただし `CustomEmoji` か `Search` が `Unknown` なら、`Features.CheckedAt` から `Policy.Undetermined`(既定 1 時間)で期限切れとし、次の `Features` で問い合わせ直す(`Policy.FeaturesDue`)。期限は保存せず features の値と `checked_at` から決める
 - `Invalidate` は「記録どおりにやったら失敗した」の報告。サインイン方式が決まった記録は次の `Resolve` で probe し直す。`undetermined` の記録には効かず、未対応の記録は間隔が変わらない
 - 同じホストへの同時の `Resolve` / `Features` は 1 回にまとめる。非公開アドレスの許可は `Prober.AllowPrivate` で行う
 
@@ -183,6 +184,7 @@ type Policy struct {
 var DefaultPolicy Policy
 
 func (p Policy) Due(rec *Record, now time.Time) (probe, nodeInfo bool)
+func (p Policy) FeaturesDue(f *Features, now time.Time) bool // 記録の features を問い合わせ直すか(nil・unknown を含み期限切れなら true)
 func (p Policy) DocumentTTL(cacheControl string) time.Duration
 func (p Policy) WellKnownTTL(cacheControl string) time.Duration
 ```
@@ -195,7 +197,7 @@ PHP 8.2 以上、ext-curl・ext-json・ext-mbstring。Composer の PSR-4(`Fedipr
 |---|---|
 | `Server`、`Preferred()` | `Server`(公開プロパティ `host`、`status`、`reason`、`api`、`mastodonStage`、`mastodonApiVersion`、`signIn`、`oauth`、`redirectTo`、`info`、`features`、`probes`、`checkedAt`、`cached`)、`preferred()`、`undetermined()`、`toArray()` / `fromArray()` |
 | 定数 `Yes`、`APIMisskey` など | `Server::YES`、`Server::API_MISSKEY`、`Server::AUTH_MIAUTH`、`Server::STAGE_V2`、`Server::PROBE_NODEINFO` など |
-| `OAuthServer` | `OAuthServer`(`source`、`authorizationEndpoint`、`tokenEndpoint`、`registrationEndpoint`、`scopes`、`pkceS256`、`SOURCE_*`) |
+| `OAuthServer` | `OAuthServer`(`source`、`authorizationEndpoint`、`tokenEndpoint`、`registrationEndpoint`、`scopes`、`pkceS256`、`external`、`SOURCE_*`) |
 | `Info`、`Features`、`NodeInfoCache`、`Record` | 同名のクラス |
 | `New(timeout, ua)` | `new Prober(new CurlTransport($timeout), $userAgent)`。コンストラクタは `(Transport $transport, string $userAgent = '', string $scheme = 'https', ?callable $now = null)` |
 | `Prober.Probe(ctx, host, Options{NodeInfo})` | `$prober->probe(string $host, bool $nodeInfo = false): Server` |
@@ -209,7 +211,7 @@ PHP 8.2 以上、ext-curl・ext-json・ext-mbstring。Composer の PSR-4(`Fedipr
 | `Store`、`Lister` | `Store` インターフェース(`get(string $host): ?Record`、`put(Record $rec): void`、`list(): array`) |
 | `MemoryStore`、`FileStore` | `MemoryStore`、`new FileStore(string $path)`(Go と同じファイル。排他ロックをかけて読み書きする) |
 | `StoreFile`、`Schema` | `StoreFile::read()`、`StoreFile::write()`、`StoreFile::SCHEMA` |
-| `Policy`、`DefaultPolicy` | `new Policy()`(秒で `found`、`notFound`、`undetermined`、`nodeInfo`、`nodeInfoMax`)、`due()`、`documentTTL()`、`wellKnownTTL()` |
+| `Policy`、`DefaultPolicy` | `new Policy()`(秒で `found`、`notFound`、`undetermined`、`nodeInfo`、`nodeInfoMax`)、`due()`、`featuresDue()`、`documentTTL()`、`wellKnownTTL()` |
 
 - PHP の Resolver は同時の問い合わせをまとめない(1 リクエスト 1 プロセスのため)。`FileStore` のロックでファイルを守り、DB の Store ならホスト単位のロックを足す
 - `Transport`(`send(string $method, string $url, ?string $body, array $headers): Response`)を差し替えられる。`CurlTransport` は自分で名前を引いて非公開アドレスを落とし、検査したアドレスに curl を固定する

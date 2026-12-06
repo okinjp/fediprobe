@@ -1,6 +1,6 @@
 {
   "name": "pleroma",
-  "description": "段階 v1 の Mastodon 互換(古い Pleroma 系): HTL 403 JSON、メタデータも /api/v2/instance も無い。慣例のエンドポイント、PKCE なし",
+  "description": "現行の Pleroma 風(調査で /api/v2/instance に 200): HTL 403 JSON、メタデータ 404、v2 instance は Mastodon 互換の版を名乗り api_versions なし。段階 v2、慣例のエンドポイント。版の文字列は調査の「2.7.2 (compatible; Pleroma …)」に合わせた仮の値",
   "responses": {
     "GET /api/v1/timelines/home": {
       "status": 403,
@@ -11,6 +11,11 @@
       "status": 404,
       "content_type": "application/json; charset=utf-8",
       "body": "{\"error\":\"Not found\"}"
+    },
+    "GET /api/v2/instance": {
+      "status": 200,
+      "content_type": "application/json; charset=utf-8",
+      "body": "{\"domain\":\"{host}\",\"title\":\"pleroma\",\"version\":\"2.7.2 (compatible; Pleroma 2.7.0)\",\"configuration\":{\"statuses\":{\"max_characters\":5000}}}"
     }
   },
   "default": {
@@ -25,7 +30,7 @@
     "pkce_s256": false,
     "undetermined": false,
     "reason": "",
-    "mastodon_stage": "v1",
+    "mastodon_stage": "v2",
     "redirect_to": "",
     "software": "",
     "version": "",
@@ -36,11 +41,14 @@
       "registration_endpoint": "https://{host}/api/v1/apps",
       "pkce_s256": false
     },
+    "info": {
+      "mastodon_version": "2.7.2 (compatible; Pleroma 2.7.0)"
+    },
     "probes": {
       "misskey_htl": "no",
       "mastodon_htl": "yes",
       "oauth_metadata": "no",
-      "v2_instance": "no"
+      "v2_instance": "yes"
     },
     "requests": [
       "POST /api/notes/timeline",

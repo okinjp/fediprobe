@@ -69,39 +69,46 @@ func (r *probeRun) indieAuth() (string, *OAuthServer) {
 			add(rel, href)
 		}
 	}
-	otherMeta := false
-	if m := rels[relMetadata]; m != "" {
-		if !r.sameHTTPS(m) {
-			otherMeta = true // fall back to the rels
-		} else {
-			return r.indieAuthMeta(m)
+	// The metadata document, when it is an https URL: on the host itself
+	// through req, on another host fetched once under the same limits. An
+	// http one is not fetched. Another host that has non-public addresses
+	// only is like no metadata: the rels below are used.
+	if m := rels[relMetadata]; isHTTPS(m) {
+		if v, o, refused := r.indieAuthMeta(m); !refused {
+			return v, o
 		}
 	}
 	a, t := rels[relAuth], rels[relToken]
-	switch {
-	case a == "" || t == "":
-		if otherMeta {
-			return OtherHost, nil
-		}
-		return No, nil
-	case !r.sameHTTPS(a) || !r.sameHTTPS(t):
-		return OtherHost, nil
+	if !isHTTPS(a) || !isHTTPS(t) {
+		return No, nil // missing, or not https
 	}
 	return Yes, &OAuthServer{Source: SourceLink, AuthorizationEndpoint: a, TokenEndpoint: t}
 }
 
-func (r *probeRun) indieAuthMeta(m string) (string, *OAuthServer) {
-	u, _ := url.Parse(m)
-	path := u.EscapedPath()
-	if path == "" {
-		path = "/"
+// indieAuthMeta reads the IndieAuth metadata document at m (an https URL).
+// refused: m is on another host that has non-public addresses only.
+func (r *probeRun) indieAuthMeta(m string) (string, *OAuthServer, bool) {
+	var res response
+	if r.sameHost(m) {
+		u, _ := url.Parse(m)
+		path := u.EscapedPath()
+		if path == "" {
+			path = "/"
+		}
+		if u.RawQuery != "" {
+			path += "?" + u.RawQuery
+		}
+		res = r.req(http.MethodGet, path, reqOpts{})
+	} else {
+		u, _ := url.Parse(m)
+		u.Fragment, u.RawFragment = "", ""
+		res = r.reqOther(http.MethodGet, u.String(), reqOpts{})
+		if res.refused {
+			return "", nil, true
+		}
 	}
-	if u.RawQuery != "" {
-		path += "?" + u.RawQuery
-	}
-	res := r.req(http.MethodGet, path, reqOpts{})
 	if res.out != "" {
-		return res.out, nil
+		return res.out, nil, false
 	}
 	var raw struct {
 		Auth    any `json:"authorization_endpoint"`
@@ -109,19 +116,16 @@ func (r *probeRun) indieAuthMeta(m string) (string, *OAuthServer) {
 		Methods any `json:"code_challenge_methods_supported"`
 		Scopes  any `json:"scopes_supported"`
 	}
-	if res.st != http.StatusOK || json.Unmarshal(res.body, &raw) != nil || str(raw.Auth) == "" || str(raw.Token) == "" {
-		return No, nil
+	if res.st != http.StatusOK || json.Unmarshal(res.body, &raw) != nil || !isHTTPS(str(raw.Auth)) || !isHTTPS(str(raw.Token)) {
+		return No, nil, false // also endpoints that are missing or not https
 	}
-	if !r.sameHTTPS(str(raw.Auth)) || !r.sameHTTPS(str(raw.Token)) {
-		return OtherHost, nil
-	}
-	o := &OAuthServer{Source: SourceMetadata, AuthorizationEndpoint: str(raw.Auth), TokenEndpoint: str(raw.Token), Scopes: strs(raw.Scopes, arrayLimit)}
+	o := &OAuthServer{Source: SourceMetadata, AuthorizationEndpoint: str(raw.Auth), TokenEndpoint: str(raw.Token), Scopes: strs(raw.Scopes, scopesLimit)}
 	for _, x := range strs(raw.Methods, 0) {
 		if x == "S256" {
 			o.PKCES256 = true
 		}
 	}
-	return Yes, o
+	return Yes, o, false
 }
 
 // absolute resolves href against https://host/.

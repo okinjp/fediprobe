@@ -50,6 +50,20 @@ func (p Policy) Due(rec *Record, now time.Time) (probe, nodeInfo bool) {
 	return now.Sub(rec.CheckedAt) >= ttl, rec.NodeInfo.due(now)
 }
 
+// FeaturesDue reports whether the features kept with a record (nil: none)
+// are asked again now. Features that are all Yes or No are kept until the
+// host is probed again; any Unknown among them is kept for Undetermined
+// only, counted from f.CheckedAt.
+func (p Policy) FeaturesDue(f *Features, now time.Time) bool {
+	if f == nil {
+		return true
+	}
+	if f.CustomEmoji != Unknown && f.Search != Unknown {
+		return false
+	}
+	return f.CheckedAt.IsZero() || now.Sub(f.CheckedAt) >= p.Undetermined
+}
+
 // DocumentTTL is how long a NodeInfo document is kept, given its
 // Cache-Control: NodeInfo, or a longer max-age up to NodeInfoMax.
 func (p Policy) DocumentTTL(cacheControl string) time.Duration {
