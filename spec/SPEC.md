@@ -4,11 +4,29 @@ Fediverse サーバーが話す API とログイン方式を、実装名では�
 
 - `vectors/*.json`: サーバーの応答と、期待する判定・送るリクエストの順番
 - `hosts.json`: 入力の正規化
+- `inputs.json`: 入力の解釈 (任意の前段)
 - `addresses.json`: 接続してよいアドレス
 
 ## 1. 入力の正規化
 
 `Host`、`https://host/`、`@user@host`、`user@host` を小文字の `host[:port]` にする。前後の空白と先頭の `@` を除き、`/` を含まなければ最後の `@` より後をホストとみなす。スキームは http / https のみ。パス(`/` を除く)、クエリ、フラグメント、ユーザー情報、空のホストはエラー。
+
+### 入力の解釈 (任意の前段)
+
+`ParseInput` (PHP: `Input::parse`) は、利用者が打ち込む識別子を
+ホスト・ユーザー名・種類 (`host` / `acct` / `profile-url` / `url`)・
+スキームに解釈する純粋な文字列処理。照会はしない。Resolve の入力は
+上記のホスト正規化のままで、パス付き URL を Resolve が受けるわけでは
+ない。パーサはログイン欄などの前段で使う任意の部品。
+
+- `@user@host` / `user@host` は acct。`https://host/@user`、
+  `/users/user`、`/profile/user`、`/u/user` は profile-url。
+  `https://host/@user@remote` は remote がホスト (アカウントの所在)。
+  スキームなしの `host/@user` も受ける。その他のパス付き URL は
+  種類 `url` でホストだけ取る。クエリとフラグメントは無視する。
+- http はエラーにせずスキームとして返し、捨てるかはアプリが決める。
+- userinfo 付き URL、`@user` のみ、http/https 以外のスキームはエラー。
+- ユーザー名は存在確認も実装ごとの文字種検証もしない。取れたら返すだけ。
 
 ## 2. 接続先の制限
 

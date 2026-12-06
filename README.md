@@ -4,7 +4,7 @@ Fediverse サーバーが話す API(Misskey / Mastodon)とログイン方式(MiA
 
 ## 仕様と実装
 
-判定フローは [spec/SPEC.md](spec/SPEC.md) と、言語に依らないテストデータ(`spec/vectors/*.json`: サーバーの応答と期待する判定・リクエスト順、`spec/hosts.json`、`spec/addresses.json`、`spec/policy.json`)で定義する。各実装は同じデータをテストで通す。
+判定フローは [spec/SPEC.md](spec/SPEC.md) と、言語に依らないテストデータ(`spec/vectors/*.json`: サーバーの応答と期待する判定・リクエスト順、`spec/hosts.json`、`spec/inputs.json`、`spec/addresses.json`、`spec/policy.json`)で定義する。各実装は同じデータをテストで通す。
 
 | 実装 | 場所 | テスト |
 |---|---|---|
@@ -35,7 +35,8 @@ Fediverse サーバーが話す API(Misskey / Mastodon)とログイン方式(MiA
 ```go
 p := fediprobe.New(10*time.Second, "myapp/1.0 (+https://example.org)")
 r := fediprobe.NewResolver(p, &fediprobe.FileStore{Path: "servers.json"}) // Store は差し替え可
-res, err := r.Resolve(ctx, "@user@example.social", false)
+in, err := fediprobe.ParseInput("https://example.social/@user") // 任意の前段: ホスト抽出
+res, err := r.Resolve(ctx, in.Host, false)
 // res.API: "misskey" | "mastodon" | ""、res.Auth: "miauth" | "misskey-oauth2" | "mastodon-oauth" | ""、res.PKCE
 ```
 

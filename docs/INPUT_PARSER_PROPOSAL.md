@@ -1,5 +1,9 @@
 # 入力パーサを fediprobe に置くか (検討メモ、2026-12-06)
 
+**決定・実装済み** (2026-12-06 おき「fediprobeでParserを持とう」)。
+`ParseInput` / `Fediprobe\Input::parse` として Go/PHP 両実装に足し、
+`spec/inputs.json` のベクタで縛った。以下は当時の検討記録。
+
 きっかけ: fedisum のログイン欄で `@user@host` を基本にし、プロフィール
 URL など照会が効く形式も受け入れたい。ホスト抽出パーサを fedisum 側に
 置くか、fediprobe の util として付けるか。

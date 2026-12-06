@@ -3,7 +3,7 @@
 //   php tests/run.php
 declare(strict_types=1);
 
-use Fediprobe\{CurlTransport, FileStore, Host, Json, MemoryStore, NetworkError, NodeInfoCache, NonPublic, Policy, Prober, Record, Resolver, Response, Server, StoreFile, Time, Transport};
+use Fediprobe\{CurlTransport, FileStore, Host, Input, Json, MemoryStore, NetworkError, NodeInfoCache, NonPublic, Policy, Prober, Record, Resolver, Response, Server, StoreFile, Time, Transport};
 
 spl_autoload_register(function (string $c): void {
     if (str_starts_with($c, 'Fediprobe\\')) {
@@ -246,6 +246,16 @@ foreach (spec('hosts.json')['cases'] as $in => $want) {
         check($want === $got, "normalize \"$in\" = \"$got\", want " . json_encode($want));
     } catch (InvalidArgumentException) {
         check($want === null, "normalize \"$in\": error, want \"$want\"");
+    }
+}
+foreach (spec('inputs.json')['cases'] as $in => $want) {
+    try {
+        $got = Input::parse((string) $in);
+        $ok = $want !== null && $got->host === $want['host'] && $got->username === $want['username']
+            && $got->kind === $want['kind'] && $got->scheme === $want['scheme'];
+        check($ok, "parse \"$in\" = {$got->host}/{$got->username}/{$got->kind}/{$got->scheme}, want " . json_encode($want));
+    } catch (InvalidArgumentException) {
+        check($want === null, "parse \"$in\": error, want " . json_encode($want));
     }
 }
 $a = spec('addresses.json');
