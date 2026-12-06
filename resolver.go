@@ -76,7 +76,7 @@ func (r *Resolver) Resolve(ctx context.Context, input string) (Server, error) {
 	return r.once(ctx, "resolve "+host, func() (Server, error) { return r.resolve(ctx, host) })
 }
 
-// Features returns the host's Features (spec section 13), asking the host
+// Features returns the host's Features (spec section 7), asking the host
 // once per probe of it: they are kept with the record until it is probed
 // again.
 func (r *Resolver) Features(ctx context.Context, input string) (Server, error) {

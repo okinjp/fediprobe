@@ -99,7 +99,7 @@ const (
 )
 
 // Server is what is known about one host. Its JSON is the Store's record
-// shape (spec/SPEC.md section 8) shared with the PHP implementation.
+// shape (spec/SPEC.md section 9) shared with the PHP implementation.
 type Server struct {
 	Host   string `json:"host"`
 	Status string `json:"status"`           // StatusOK | StatusUndetermined

@@ -1,6 +1,6 @@
 {
   "name": "mitra",
-  "description": "Mitra(観測): HTL 401 の Content-Type が text/plain だが本文は Mastodon 形の JSON。12 節により yes。メタデータと v2 instance は無い想定(段階 v1)",
+  "description": "Mitra(観測): HTL 401 の Content-Type が text/plain だが本文は Mastodon 形の JSON。3 節により yes。メタデータと v2 instance は無い想定(段階 v1)",
   "responses": {
     "GET /api/v1/timelines/home": {
       "status": 401,

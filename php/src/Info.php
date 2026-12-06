@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Fediprobe;
 
 /**
- * Reference information, never decided on (spec section 13): what NodeInfo
+ * Reference information, never decided on (spec section 7): what NodeInfo
  * and /api/v2/instance said, when they were read anyway.
  */
 final class Info

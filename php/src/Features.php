@@ -6,7 +6,7 @@ namespace Fediprobe;
 
 /**
  * Whether the host offers what a client needs beyond the sign-in (spec
- * section 13): Server::YES, NO or UNKNOWN. The emoji list itself is not
+ * section 7): Server::YES, NO or UNKNOWN. The emoji list itself is not
  * kept, only whether there is one and where ("METHOD path").
  */
 final class Features

@@ -2,14 +2,32 @@
 
 Fediverse サーバーが話す API とログイン方式を、実装名ではなく機能 probe で判定する手順。言語に依らない定義はこの文書と同じディレクトリの JSON で、各言語の実装(Go: リポジトリ直下、PHP: `php/`)は同じ JSON をテストで通す。食い違ったときは JSON が正。
 
-- `vectors/*.json`: サーバーの応答と、期待する判定・送るリクエストの順番
-- `hosts.json`: 入力の正規化
-- `inputs.json`: 入力の解釈 (任意の前段)
-- `addresses.json`: 接続してよいアドレス
+- `vectors/*.json`: サーバーの応答と、期待する判定・送るリクエストの順番(10 節)
+- `hosts.json`: 入力の正規化(1 節)
+- `inputs.json`: 入力の解釈 (任意の前段、1 節)
+- `addresses.json`: 接続してよいアドレス(2 節)
+- `policy.json`: 再取得の間隔と Cache-Control の読み方(8 節)
+- `store.json`: 保存形式 schema 1 の見本。Go と PHP が読み書きして同じ JSON に戻ること(9 節)
 
-## 1. 入力の正規化
+行末に「(実装時の判断、未確認)」とある項目は、合意済みの仕様に書かれていなかった細部を実装で決めたもので、今の挙動を書いている。
+
+## 原則
+
+2026-12 の調査(`docs/SURVEY-2026-12.md`、FediDB 上位 50 と互換実装、約 70 ホスト)から決めたこと。
+
+1. **実装名で分岐しない**。fork や互換実装(Elythia、Seiran、Firefish、kmyblue、vutuv など)は名乗りが当てにならず、また増え続ける。判定は機能 probe だけで行い、NodeInfo の名前は記録と説明に使う
+2. **自己申告の版は判定に使わない**。互換実装は Mastodon の古い版を名乗る(Pleroma は `2.7.2 (compatible; …)`、Pixelfed は `3.5.3`、fedibird は `4.2.13`)
+3. **メタデータの有無は実装ごとに違う**。RFC 8414 を出すのは Mastodon 本家と一部の互換実装だけ。無いときの慣例パスは仕様として固定で持つ
+4. **未対応は NodeInfo で説明できる**。Lemmy、PeerTube、NodeBB などを識別するための probe は足さない
+5. **リダイレクトするホストは代表にしない**。移転・終了の途中のことがある。調査では同じ実装の別サーバーを選ぶ
+
+## 1. 入力
+
+### ホストの正規化
 
 `Host`、`https://host/`、`@user@host`、`user@host` を `host[:port]` にする。同じサーバーが一つのキャッシュキーになるよう、小文字にし、末尾のドットと `:443` を落とし、ASCII 以外を含むラベルは小文字にしてから Punycode(RFC 3492、`xn--` 付き)にする。UTS 46 の写像や Unicode 正規化はしない(全実装で同じ単純な手順にするため)。前後の空白と先頭の `@` を除き、`/` を含まなければ最後の `@` より後をホストとみなす。スキームは http / https のみ。パス(`/` を除く)、クエリ、フラグメント、ユーザー情報、空のホストはエラー。
+
+Resolve の入力はこの正規化を通る(Go: `NormalizeHost`、PHP: `Host::normalize`)。IndieAuth もホストのホームページを見るだけで、ブログの URL を扱うのはアプリ側。
 
 ### 入力の解釈 (任意の前段)
 
@@ -28,43 +46,76 @@ Fediverse サーバーが話す API とログイン方式を、実装名では�
 - userinfo 付き URL、`@user` のみ、http/https 以外のスキームはエラー。
 - ユーザー名は存在確認も実装ごとの文字種検証もしない。取れたら返すだけ。
 
-## 2. 接続先の制限
+## 2. 接続先の制限と非公開アドレスの許可
 
-- `addresses.json` の `blocked` に入るアドレスには接続しない。接続できるアドレスが残らなければ結果は `refused`(`non_public=true`、記録しない)。IPv4 射影アドレスは IPv4 として判定する。検査したアドレスにそのまま接続する(名前を引き直さない。DNS rebinding 対策)
-- リダイレクトは追わない。プロキシ環境変数は使わない
+- `addresses.json` の `blocked` に入るアドレスには接続しない。接続できるアドレスが残らなければ結果は `refused`(エラー `non_public`。Go: `ErrNonPublic`、PHP: `NonPublic` 例外。記録しない)。IPv4 射影アドレスは IPv4 として判定する。検査したアドレスにそのまま接続する(名前を引き直さない。DNS rebinding 対策)
+- リダイレクトは追わない(3 節)。プロキシ環境変数は使わない
 - トークン・Cookie などの資格情報は送らない
-- 応答本文は 256 KiB まで読む
+- 応答本文は 256 KiB まで読む(ホームページは 64 KiB、4 節)
 
-## 3. 一回のリクエストの読み方
+標準では上のとおり拒否する。呼び出し側が明示したときだけ、`blocked` に入るアドレスへも接続する(自前の LAN 内サーバーやテスト用)。Go は `Prober.AllowPrivate`(すべての probe)か `Options.AllowPrivate`(その `Probe` 1 回だけ。その接続は使い回さない)、PHP は `CurlTransport` のコンストラクタ第 3 引数 `allowPrivate`。許可しても記録は通常どおり行い、`non_public` は立てない。CLI はフラグ `-allow-private` を付けたときだけ許可する。
 
-上から順に当てはめる。
+## 3. 応答の読み方
+
+一回のリクエストの応答を、上から順に当てはめる。
 
 | 応答 | 結果 |
 |---|---|
-| 接続エラー・タイムアウト | `unknown`(打ち切り) |
+| 接続エラー・タイムアウト | `unknown`(打ち切り、理由 `network`) |
 | 404, 405, 410, 501 | `no` |
-| 429, 5xx | `unknown`(打ち切り) |
-| 3xx | `no` |
-| Content-Type のメディアタイプ(`;` より前。パラメータが壊れていても型だけで判断する)が JSON(`application/json` か `+json`)でない、または本文が JSON でない | 401・403 なら `unknown`(WAF・チャレンジページ、打ち切らない)、それ以外は `no`(SPA の 200 HTML など) |
+| 429 | `unknown`(打ち切り、理由 `rate_limited`) |
+| 5xx | `unknown`(打ち切り、理由 `server_error`) |
+| 3xx | `no`(追わない。下記の `redirect_to`) |
+| Content-Type のメディアタイプが JSON(`application/json` か `+json`)でない、または本文が JSON でない | 401・403 なら `unknown`(理由 `blocked`。WAF・チャレンジページ。打ち切らない)、それ以外は `no`(SPA の 200 HTML など) |
 | それ以外 | 各 probe が本文を読む |
 
-「打ち切り」になったら、残りの probe は送らない。
+「打ち切り」になったら、残りの probe は送らない。判定保留(`undetermined`)の理由 `reason` は、最初に `unknown` になった probe の理由。
+
+- **Content-Type** はメディアタイプ部分(`;` より前)だけで判断する。パラメータが壊れていても型が読めればよい(NodeInfo の引用符なし `profile=http://…#`。Akkoma・Mobilizon・Funkwhale)
+- **Mitra の text/plain 401**: `mastodon_htl` に限り、401 で Content-Type が `text/plain`、本文が JSON として正しく Mastodon の `{"error": "<空でない文字列>"}` 形なら `yes` にする。他の型(`text/html` など)や他の状態コードでは認めない(実装時の判断、未確認)。`text/html` で本文が空の 401(snac)は区別できないので `unknown`(blocked)のまま
+- **3xx の `redirect_to`**: `Location` が http か https の絶対 URL で、そのホスト(小文字。スキームの既定ポート `:443` / `:80` は落とす)が対象ホストと違えば、追わずに `redirect_to` として記録する。記録するのは一回の probe で最初に見たものだけ。同じホスト内のリダイレクト(`/` → `/about`)と相対 URL は記録しない。判定は `no` のまま。アプリが利用者に確認して、改めてそのホストを `Resolve` する(apex → www、API だけサブドメインへ送る GoToSocial・Akkoma)
 
 ## 4. probe
 
-リクエストヘッダは `Accept: application/json`、本文があるときは `Content-Type: application/json`、それと利用者が名乗る `User-Agent`。
+リクエストヘッダは `Accept: application/json`(ホームページだけ `text/html, application/xhtml+xml`)、本文があるときは `Content-Type: application/json`、それと利用者が名乗る `User-Agent`。
 
 | 名前 | リクエスト | `yes` の条件 |
 |---|---|---|
 | `misskey_htl` | `POST /api/notes/timeline` 本文 `{"limit":1}` | 200 で JSON 配列、または `{"error":{"code":"<空でない文字列>"}}` |
 | `miauth` | `POST /api/miauth/{UUID v4}/check` 本文 `{}`。UUID は毎回新しく作る | 200 で `ok` が真偽値のオブジェクト |
-| `mastodon_htl` | `GET /api/v1/timelines/home` | 401・403・422 で `error` が空でない文字列、または 200 で JSON 配列 |
-| `oauth_metadata` | `GET /.well-known/oauth-authorization-server` | 200 で `authorization_endpoint` と `token_endpoint` が空でない。`code_challenge_methods_supported` に `S256` があれば `pkce_s256=true` |
-| `nodeinfo` | `GET /.well-known/nodeinfo`、続けてその href | 下記 |
+| `mastodon_htl` | `GET /api/v1/timelines/home` | 401・403・422 で `error` が空でない文字列、または 200 で JSON 配列。text/plain の 401 は 3 節 |
+| `oauth_metadata` | `GET /.well-known/oauth-authorization-server` | 200 で `authorization_endpoint` と `token_endpoint` が空でない文字列で、どちらも同じホストの https |
+| `v2_instance` | `GET /api/v2/instance` | 200 で JSON オブジェクト |
+| `indieauth` | `GET /`、必要なら続けて IndieAuth メタデータ | 下記 |
+| `nodeinfo` | `GET /.well-known/nodeinfo`、続けてその href | 下記。**判定には使わない** |
 
 条件に合わない JSON は `no`。
 
-`nodeinfo`: `links` のうち rel が `http://nodeinfo.diaspora.software/ns/schema/2.` で始まるものから rel の文字列が最大のものを選ぶ。href のホスト(ポート込み、大文字小文字無視)が対象ホストと同じときだけ、そのパスとクエリを取りに行く。`software.name` が空でなければ `yes` で、name と version を 100 文字までに切って記録する。**判定には使わない。**
+### OAuth メタデータ
+
+- 認可・トークンのエンドポイントは、https で対象ホストと同じホスト(ポート込み、大文字小文字無視)のものだけ採用する。どちらかが別ホスト・http なら `other_host` と記録し、メタデータは無いものとして扱う(実装時の判断、未確認)
+- `code_challenge_methods_supported` に `S256` があれば `pkce_s256=true`
+- `scopes_supported` は文字列だけを取り、32 件で打ち切る(各 200 文字まで)(実装時の判断、未確認)
+- Mastodon の `app_registration_endpoint` が同じホストの https ならアプリ登録先に使う。無いか別ホストなら慣例の `https://{host}/api/v1/apps` にする(実装時の判断、未確認)。Misskey の OAuth2 には登録先を付けない
+
+### `/api/v2/instance`
+
+`version` を `info.mastodon_version` に、`api_versions` の整数値(キー順に 32 個まで)を `info.api_versions` に入れる。`api_versions.mastodon` が正の整数なら `mastodon_api_version` に記録する(解釈しない)。`configuration.search.enabled` の真偽値は features の検索に使う(7 節)。
+
+### IndieAuth
+
+Misskey も Mastodon も `yes` でないときだけ試す第 3 の系統。
+
+- `GET /` の先頭 64 KiB だけ読む。401・403 は Content-Type に関わらず `unknown`(blocked)、2xx 以外は `no`
+- HTTP の `Link` ヘッダを先に、次に本文(Content-Type が `text/html` か `application/xhtml+xml` のとき)の `<link>` を見る。rel は空白区切りの各値を小文字で比べ、同じ rel は最初に見つけたものを使う。href はホームページ `https://{host}/` を基準に絶対 URL にし、HTML の文字参照(`&amp;` など)は戻す
+- `rel="indieauth-metadata"` が同じホストの https なら、そのメタデータ(パスとクエリ)を JSON で取り、`authorization_endpoint`・`token_endpoint`(どちらも同じホストの https)、`scopes_supported`(32 件まで)、`S256` の有無を読む。結果の `source` は `metadata`。メタデータが別ホストを指すときは、下の rel に戻る
+- メタデータが無ければ `rel="authorization_endpoint"` と `rel="token_endpoint"` を使う。結果の `source` は `link`、scope・PKCE は不明(空・false)(実装時の判断、未確認)
+- エンドポイントが別ホスト・http(委任)なら採用せず `other_host`(実装時の判断、未確認)。片方しか無い、どちらも無いときは `no`(別ホストのメタデータしか無かったときは `other_host`)
+- 結果は `api=""`、`auth=indieauth`。API の系統は分からない(Micro.blog は独自、WordPress はプラグイン次第)ので、方式だけを返す。client_id はアプリの URL、アカウントはホストではなくブログの URL(アプリ側の責任)
+
+### NodeInfo
+
+`links` のうち rel が `http://nodeinfo.diaspora.software/ns/schema/2.` で始まるものから rel の文字列が最大のものを選ぶ。href のホスト(ポート込み、大文字小文字無視)が対象ホストと同じときだけ、そのパスとクエリを取りに行く。別ホストなら取りに行かず `nodeinfo: other_host` と記録する。`software.name` が空でなければ `yes` で、内容を `info` に入れる(7 節)。再取得と条件付き取得は 8 節。
 
 ## 5. 順番
 
@@ -72,152 +123,180 @@ Fediverse サーバーが話す API とログイン方式を、実装名では�
 
 1. `misskey_htl`
 2. `yes` なら `miauth`。`yes` でなければ `oauth_metadata`。Mastodon のパスは送らない
-3. `misskey_htl` が `yes` でなければ `mastodon_htl`。`yes` なら `oauth_metadata`
-4. 呼び出し側が求めたときだけ最後に `nodeinfo`(記録が無いか古いとき)
+3. `misskey_htl` が `yes` でなければ `mastodon_htl`。`yes` なら `oauth_metadata`、それが `yes` でなければ(`no`・`other_host`・`unknown` のうち打ち切りでないもの)`v2_instance`
+4. どちらの HTL も `yes` でなければ `indieauth`(`GET /`、メタデータがあればもう 1 本)
+5. 呼び出し側が求めたときだけ(Resolver では 8 節の期限が来たとき)、最後に `nodeinfo`。それまでに打ち切っていたら送らない
+
+| 結果 | リクエスト |
+|---|---|
+| Misskey API + MiAuth | timeline、miauth の 2 本 |
+| Misskey API、MiAuth なし | 上 + OAuth メタデータの 3 本 |
+| Mastodon API、メタデータあり | Misskey timeline(404)、Mastodon timeline、OAuth メタデータの 3 本 |
+| Mastodon API、メタデータなし | 上 + `/api/v2/instance` の 4 本 |
+| IndieAuth / どちらでもない | timeline 2 本、ホームページ(+ IndieAuth メタデータ) |
+
+NodeInfo を読むときは各 +2 本(条件付き取得では 1 本のこともある、8 節)。
 
 Mastodon のアプリ登録(`POST /api/v1/apps`)は probe しない。最初のログイン時の登録がその確認になる。
 
-## 6. 判定
+## 6. 判定と `mastodon_stage`
 
-| 条件 | api | auth |
+| 条件 | api | sign_in | oauth |
+|---|---|---|---|
+| `misskey_htl=yes` かつ `miauth=yes` | `misskey` | `miauth` | なし |
+| `misskey_htl=yes` かつ `oauth_metadata=yes` かつ `pkce_s256` | `misskey` | `misskey-oauth2` | メタデータ(PKCE 必須なので S256 が無ければ採用しない) |
+| `misskey_htl=yes` でそれ以外 | `misskey` | なし(`miauth` か `oauth_metadata` が `unknown` なら `undetermined`) | なし |
+| `mastodon_htl=yes` | `mastodon` | `mastodon-oauth` | 下の段階による |
+| `indieauth=yes` | なし | `indieauth` | ホームページから(4 節) |
+| どれでもない | なし | なし(`misskey_htl`・`mastodon_htl`・`indieauth` のどれかが `unknown` なら `undetermined`) | なし |
+
+- IndieAuth の `unknown`(ホームページの 401・403、打ち切り)も `undetermined` に数える(実装時の判断、未確認)
+- 両 API を話す実装は Misskey ネイティブで読む
+- `status` は `ok` か `undetermined`。上の表で `undetermined` になるか、打ち切りが起きてサインイン方式が一つも無いときに `undetermined` になり、`reason` を付ける(3 節)。打ち切りが起きてもサインイン方式が決まっていれば `ok`
+- `refused` のときは結果を返さずエラー `non_public`(2 節)
+
+### Mastodon 系の段階
+
+`api=mastodon` の結果に `mastodon_stage` を付ける。段階は「少なくともここまで」を表す下限で、上の段階は下を含む。
+
+| 段階 | 条件 | `oauth` |
 |---|---|---|
-| `misskey_htl=yes` かつ `miauth=yes` | `misskey` | `miauth` |
-| `misskey_htl=yes` かつ メタデータあり かつ `pkce_s256` | `misskey` | `misskey-oauth2` |
-| `misskey_htl=yes` でそれ以外 | `misskey` | なし(`miauth` か `oauth_metadata` が `unknown` なら `undetermined`) |
-| `mastodon_htl=yes` | `mastodon` | `mastodon-oauth` |
-| どちらでもない | なし | なし(どちらかの HTL が `unknown` なら `undetermined`) |
+| `v1` | `mastodon_htl=yes` のみ | 慣例(`source: convention`): `/oauth/authorize`、`/oauth/token`、`/api/v1/apps`。scope 一覧なし、PKCE なし |
+| `v2` | `v2_instance=yes` | 同上。`configuration` を features に使う |
+| `metadata` | `oauth_metadata=yes` | メタデータ(`source: metadata`)のエンドポイント・scope 一覧・PKCE |
+| `api_versions` | `metadata` で、かつ v2 instance の `api_versions.mastodon` が正の整数 | 同上。その数値を `mastodon_api_version` にそのまま返す |
 
-両 API を話す実装は Misskey ネイティブで読む。打ち切りで auth が決まらなかったときも `undetermined`。`refused` のときは `undetermined` ではなく `non_public`。
+- メタデータがあれば判定では v2 instance を読まない。`api_versions` 段階には features の問い合わせ(7 節)で v2 instance を読んだときにだけ到達する(実装時の判断、未確認)。メタデータなしで判定中に v2 instance を読んだときは、`api_versions.mastodon` があっても段階は `v2` のまま(`mastodon_api_version` は記録する)
+- features の問い合わせで v2 instance が読めれば、`v1` は `v2` に上がる
+- メタデータが `other_host` のときは無いものとして扱い、v2 instance を読み、慣例のエンドポイントを返す(実装時の判断、未確認)
+- 実測: v1 は Pleroma・Akkoma・takahe・wafrn・Mitra、metadata 無し v2 は Pixelfed・fedibird・GoToSocial・Friendica、metadata は Mastodon・kmyblue・hollo・vutuv・Iceshrimp.NET(PKCE なし)など、api_versions は bridgy-fed・kmyblue
 
-## 7. 結果の再利用(推奨値)
+## 7. 参考情報 `info` と機能 `features`
 
-結果はホスト単位で保存して使い回す。次に probe してよいのは:
+### `info`
+
+判定に使わない参考情報。info のためだけのリクエストはせず、読んだもの(NodeInfo と v2 instance)だけを入れる。
+
+| キー | 中身 |
+|---|---|
+| `software` | NodeInfo の `name`、`version`、`repository`、`homepage` |
+| `protocols` | NodeInfo の `protocols` |
+| `open_registrations` | NodeInfo の `openRegistrations`(真偽値のときだけ) |
+| `usage` | `users.total`、`users.activeMonth`、`localPosts`(0 以上の整数のときだけ。自己申告。順位付けに使わない) |
+| `metadata` | NodeInfo の `metadata` を空白を詰めた JSON のまま。16 KiB を超えたら入れない |
+| `mastodon_version` | v2 instance の `version`(読んだときだけ) |
+| `api_versions` | v2 instance の `api_versions`(整数値のもの、32 個まで) |
+| `nodeinfo_checked_at` | NodeInfo を確かめた時刻 |
+
+文字列は 1 項目 200 文字、配列は 32 個までに切る。NodeInfo が読めなかった(`no`・`other_host`)ときは NodeInfo 由来の項目を消し、`nodeinfo_checked_at` だけを残す。
+
+### `features`
+
+クライアントが要る機能の有無。判定とは別に、アプリが求めたとき(Go: `Prober.Features` / `Resolver.Features`、PHP: `features`)だけ API 系統ごとに 2 本問い合わせる。値は `yes` / `no` / `unknown`。
+
+| 機能 | Misskey 系 | Mastodon 系 |
+|---|---|---|
+| カスタム絵文字 `custom_emoji` | `POST /api/emojis`(本文 `{}`)が 200 で Content-Type が JSON | `GET /api/v1/custom_emojis` が 200 で Content-Type が JSON |
+| 検索 `search`(非ログイン時の値) | `POST /api/meta`(本文 `{}`)の `policies.canSearchNotes` が真偽値ならその値、無ければ `unknown` | v2 instance の `configuration.search.enabled` が真偽値ならその値、無ければ `unknown` |
+
+- 絵文字一覧そのものは持たない(数百 KiB になる)。本文は読まず、有無と取得先(`custom_emoji_endpoint`: `"METHOD path"`)だけ
+- 絵文字の問い合わせで打ち切り(3 節)になったら検索は問い合わせず `unknown`
+- API の系統が分からないホスト(IndieAuth、未対応、判定保留)には何も送らず、`custom_emoji: no`、`search: no` を返す
+- Resolver は features を記録に入れ、次の再 probe まで保持する(その間は問い合わせない。NodeInfo だけの再取得では消えない)(実装時の判断、未確認)
+
+## 8. 再取得の間隔と条件付き取得・失効・Invalidate
+
+結果はホスト単位で保存して使い回す(Resolver)。同じホストへの同時の問い合わせは 1 回の probe にまとめる(Go のみ。PHP はプロセス単位なので Store のロックに任せる)。`non_public` は記録しない。間隔の既定値は `policy.json`。
 
 | 記録 | 間隔 |
 |---|---|
-| auth が決まった | 7 日 |
-| 決まらなかった(未対応) | 1 日 |
+| サインイン方式が決まった | 7 日 |
+| 未対応(`ok` でサインイン方式なし) | 1 日 |
 | `undetermined` | 1 時間 |
-| NodeInfo の再取得 | 30 日 |
+| NodeInfo の文書 | 1 日。`Cache-Control: max-age` が長ければそれに従い、上限 7 日 |
+| `/.well-known/nodeinfo` | max-age に従い、上限 7 日。max-age が無ければ 7 日(実装時の判断、未確認) |
 
-記録どおりの方式でログインに失敗したら、間隔を待たずに probe し直してよい(stale)。`non_public` は記録しない。同じホストへの同時の問い合わせは 1 回の probe にまとめる。
+- 時刻は秒単位に切り捨てて扱い、保存する(実装時の判断、未確認)。期限は「経過 ≥ 間隔」で来る
+- `Cache-Control` の `no-store` / `no-cache` は max-age=0 とみなす(文書は下限の 1 日、well-known は 0)
+- 判定の期限が来ていなくても NodeInfo の期限が来ていれば、NodeInfo だけを確かめる(文書の場所が分かっていれば文書の期限、分かっていなければ well-known の期限で見る)。well-known が期限内なら well-known は読まず、記録した href の文書だけを取る
+- ETag か Last-Modified があれば記録し、次は `If-None-Match` / `If-Modified-Since` で条件付きに取る(実測で 304 を返したのは 20 台中 6 台。Mastodon 系、PeerTube、wafrn)。304 なら確認時刻と期限だけ更新する
+- NodeInfo の取得が `unknown`(接続エラー・429・5xx・401/403 の非 JSON)なら、well-known・文書とも 1 時間後まで再取得しない(back-off)(実装時の判断、未確認)。404 などの `no` は通常の期限(上の表)に従う
+- NodeInfo だけの確認で name か version が前回と違えば、判定の記録を間隔を待たずに失効させ、すぐ probe し直す(NodeInfo はいま読んだものを使う)。名前で分岐するのではなく「変化」を合図にするだけ
+- ログイン失敗などでアプリが食い違いを報告したら(`Invalidate`、理由は 200 文字まで、空なら `invalidated`)、報告の時刻が最後の probe 以後なら、サインイン方式が決まった記録は次の Resolve ですぐ probe し直す。`undetermined` の記録には効かない(報告を記録しない。ブロック中の相手を早く叩き直さないため)。未対応の記録は報告を残すが間隔は変えない。新しい記録に報告は残さない
 
-## 8. テストベクタの形
+現状の注意(実装の挙動として):
+
+- NodeInfo は判定に使わないが、判定と同じ実行で NodeInfo が打ち切りになり、かつサインイン方式が無いホスト(未対応)では、`status` が `undetermined`(理由は NodeInfo の打ち切り理由)になり、間隔も 1 時間になる
+- 逆に、Mastodon の `oauth_metadata` が打ち切り(429 など)でも `mastodon_htl=yes` ならサインイン方式は決まるので `ok`(段階 `v1`、慣例のエンドポイント、`reason` なし)で、間隔は 7 日になる
+
+## 9. 保存形式 schema 1
+
+Store の JSON は Go と PHP で同じ形で、`store.json` がその見本(両実装が読み、書き戻して同じ JSON になる)。
+
+```json
+{"schema": 1, "hosts": {"<host>": { …Record… }}}
+```
+
+- `schema` が無いファイル(schema 1 より前の形)は空として読む(キャッシュなので probe し直す)。1 以外の schema はエラー
+- 時刻は RFC 3339 の UTC(秒単位、`2026-12-06T00:00:00Z`)。値が無い・空のキーは省く(`probes` と、`oauth` の `source`・`authorization_endpoint`・`token_endpoint`・`pkce_s256`、`features` の `custom_emoji`・`search` は常に出す)
+- Record は Server(10 節の判定結果)に、再取得のための項目を足したもの。`cached` は保存しない
+
+| キー | 中身 |
+|---|---|
+| `host` | 正規化したホスト |
+| `status`、`reason` | `ok` / `undetermined`、理由 `blocked` / `rate_limited` / `server_error` / `network` |
+| `api`、`mastodon_stage`、`mastodon_api_version` | 6 節 |
+| `sign_in` | 確認できた方式。先頭が推奨 |
+| `oauth` | `source`(`metadata` / `convention` / `link`)、`authorization_endpoint`、`token_endpoint`、`registration_endpoint`、`scopes`、`pkce_s256` |
+| `redirect_to` | 3 節 |
+| `info`、`features` | 7 節(`features` は `custom_emoji`、`custom_emoji_endpoint`、`search`、`checked_at`) |
+| `probes` | probe 名 → `yes` / `no` / `unknown` / `other_host`(根拠。キーは増えることがある) |
+| `checked_at`、`first_seen` | 最後に probe した時刻、最初に記録した時刻 |
+| `invalidated`、`invalidated_at` | アプリの報告(8 節) |
+| `nodeinfo_cache` | `well_known` と `document`(各 `etag`、`last_modified`、`checked_at`、`expires_at`)、`href`(文書のパスとクエリ) |
+
+API の返り値(Server)は Record から再取得の項目を除き、記録を相手に問い合わせずに返したとき `cached: true` を付けたもの。
+
+## 10. テストベクタの形
 
 ```json
 {
   "name": "…", "description": "…",
-  "options": {"nodeinfo": true},
-  "responses": {"POST /api/notes/timeline": {"status": 401, "content_type": "application/json", "body": "…"}},
+  "options": {"nodeinfo": true, "features": true, "allow_private": true},
+  "private_address": true,
+  "now": "2026-12-06T00:00:00Z",
+  "previous": { …Record… },
+  "responses": {"POST /api/notes/timeline": {"status": 401, "content_type": "application/json", "body": "…",
+                "location": "…", "headers": {"ETag": "…"}, "network_error": false}},
   "default": {"status": 404, "content_type": "text/html", "body": "…"},
-  "expect": {"api": "", "auth": "", "oauth_metadata": false, "pkce_s256": false, "undetermined": false,
-             "software": "", "version": "", "probes": {"misskey_htl": "no"}, "requests": ["POST /api/notes/timeline"]}
+  "expect": {"api": "", "auth": "", "oauth_metadata": false, "pkce_s256": false, "undetermined": false, "reason": "",
+             "mastodon_stage": "", "mastodon_api_version": 0, "redirect_to": "", "software": "", "version": "",
+             "oauth": {…}, "info": {…}, "features": {…}, "record": {…}, "cached": false, "error": "",
+             "probes": {"misskey_htl": "no"}, "requests": ["POST /api/notes/timeline"],
+             "request_headers": {"GET /nodeinfo/2.1": {"If-None-Match": "…"}}}
 }
 ```
 
-- キーは `METHOD path`。MiAuth のパスは `/api/miauth/{uuid}/check` と書き、実装側は UUID v4 であることも確かめる
-- `responses` に無いリクエストには `default` を返す。`network_error: true` は接続を切る。`location` はリダイレクト先
-- 本文の `{host}` は試験サーバーのホストに置き換える
-- `expect.requests` は送られたリクエストの順番そのもの(余計な 1 本も失敗)
+- キーは `METHOD path`(クエリがあれば `?` 以降も)。MiAuth のパスは `/api/miauth/{uuid}/check` と書き、実装側は UUID v4 であることも確かめる
+- `responses` に無いリクエストには `default` を返す。`network_error: true` は接続を切る。`location` はリダイレクト先、`headers` はその他の応答ヘッダ
+- 本文・ヘッダ・期待値の `{host}` は試験サーバーのホストに置き換える
+- `options.nodeinfo` は NodeInfo も読む。`options.features` は判定の後に features を問い合わせる。`options.allow_private` は非公開アドレスへの接続を許す。`private_address: true` は試験サーバーを非公開アドレス(ループバック)として扱い、本来の接続制限を通す
+- `previous` があれば、それを Store に入れた Resolver で `now` の時刻に Resolve(`options.features` なら Features)する。無ければ Prober で直接 probe する。`now` の既定は `2026-12-06T00:00:00Z`
+- `expect.auth` は推奨の方式(`sign_in` の先頭)。`oauth_metadata` は `probes.oauth_metadata` が `yes` か、`pkce_s256` は `oauth.pkce_s256`。`probes` は常に全体を比べる。`oauth`・`info`・`features` は書いたときだけ全体を比べ(`features` は `options.features` のときだけ書く)、`record` は Store に残った記録のうち書いたキーだけを比べる。`error: "non_public"` はエラーを期待する
+- `expect.requests` は送られたリクエストの順番そのもの(余計な 1 本も失敗)。`request_headers` は書いたヘッダの値を確かめる
 
 新しい実装を見つけたら、実測した応答でベクタを足し、全実装で通す。
 
----
+### 現在のベクタ(40 件)
 
-# 次版(schema 1)— 調査を反映した仕様案
-
-ここから下は 2026-12 の調査(`docs/SURVEY-2026-12.md`、FediDB 上位 50 と互換実装、約 70 ホスト)を反映した次版の仕様。2026-12-06 06:01 に全項目が合意された(未確定だった項目は推奨案で確定)。ベクタを足して Go・PHP に実装する。実装した項目は上の 1〜8 節へ移し、ここから消す。
-
-## 9. 調査から決まった原則 
-
-1. **実装名で分岐しない**。fork や互換実装(Elythia、Seiran、Firefish、kmyblue、vutuv など)は名乗りが当てにならず、また増え続ける。判定は機能 probe だけで行い、NodeInfo の名前は記録と説明に使う
-2. **自己申告の版は判定に使わない**。互換実装は Mastodon の古い版を名乗る(Pleroma は `2.7.2 (compatible; …)`、Pixelfed は `3.5.3`、fedibird は `4.2.13`)
-3. **メタデータの有無は実装ごとに違う**。RFC 8414 を出すのは Mastodon 本家と一部の互換実装だけ。無いときの慣例パスは仕様として固定で持つ
-4. **未対応は NodeInfo で説明できる**。Lemmy、PeerTube、NodeBB などを識別するための probe は足さない
-5. **リダイレクトするホストは代表にしない**。移転・終了の途中のことがある。調査では同じ実装の別サーバーを選ぶ
-
-## 10. Mastodon 系の段階 
-
-`api=mastodon` の結果に `mastodon_stage` を付ける。段階は「少なくともここまで」を表す下限で、上の段階は下を含む。
-
-| 段階 | 条件 | 使えるもの |
-|---|---|---|
-| `v1` | `mastodon_htl=yes` のみ | 慣例パス、scope `read`、PKCE なし |
-| `v2` | `GET /api/v2/instance` が 200 で JSON オブジェクト | 同上。`configuration` を Info・機能に使う |
-| `metadata` | `oauth_metadata=yes` | メタデータのエンドポイント・scope 一覧・PKCE |
-| `api_versions` | v2 instance の `api_versions.mastodon` が数値 | その数値をそのまま返す(解釈しない) |
-
-- 順番: `mastodon_htl=yes` → `oauth_metadata` →(メタデータが無いときだけ)`GET /api/v2/instance`。メタデータがあれば v2 は読まない(機能の問い合わせで必要になったときに読む。13 節)
-- 実測: v1 は Pleroma・Akkoma・takahe・wafrn、metadata 無し v2 は Pixelfed・fedibird・GoToSocial、metadata は Mastodon・kmyblue・hollo・vutuv など、api_versions は bridgy-fed・kmyblue
-
-## 11. IndieAuth 
-
-Misskey も Mastodon も `yes` でないときだけ試す第 3 の系統。
-
-- `GET /`(HTML)の先頭 64 KiB だけ読み、`<link rel="indieauth-metadata">`、無ければ `rel="authorization_endpoint"` と `rel="token_endpoint"` を探す。HTTP の `Link` ヘッダも見る
-- `indieauth-metadata` があればそれを読む(同じホストのときだけ)
-- 結果は `api=""`、`auth=indieauth`。API の系統は分からない(Micro.blog は独自、WordPress はプラグイン次第)ので、方式だけを返す
-- client_id はアプリの URL。アカウントはホストではなくブログの URL
-- 入力は今までどおりホストだけ(1 節)。IndieAuth はそのホストのホームページを見る。ブログ URL を扱うのはアプリ側
-
-## 12. 応答の読み方の追加 
-
-- Content-Type はメディアタイプ部分だけで判断する(NodeInfo の引用符なし `profile=` 対策)
-- 401 の本文が JSON として正しく、Mastodon の `{"error": "..."}` 形なら、Content-Type が `text/plain` でも `yes` にする(Mitra)。`text/html` で本文が空の 401(snac)は区別できないので `unknown` のまま
-- 3xx で `Location` が別ホスト・サブドメインなら、追わずに `redirect_to` として記録する(apex → www、GoToSocial、Akkoma)。判定は `no` のまま。アプリが利用者に確認して改めて `Resolve` する
-
-## 13. 参考情報 `info` と機能 `features`
-
-### `info` 
-
-判定に使わない参考情報。追加のリクエストはせず、読んだものだけを入れる。
-
-| キー | 中身 |
+| 分類 | ベクタ |
 |---|---|
-| `software` | NodeInfo の name、version、repository、homepage |
-| `protocols` | NodeInfo の protocols |
-| `open_registrations` | 真偽値 |
-| `usage` | users.total、activeMonth、localPosts(自己申告。順位付けに使わない) |
-| `metadata` | NodeInfo の metadata をそのまま。上限 16 KiB、超えたら入れない |
-| `mastodon_version` | v2 instance の `version`(読んだときだけ) |
-| `api_versions` | v2 instance の `api_versions`(あれば) |
-| `nodeinfo_checked_at` | NodeInfo を確かめた時刻 |
-
-別ホストを指す NodeInfo は読まず、`nodeinfo: other_host` と記録する。文字列は 1 項目 200 文字、配列は 32 個まで。
-
-### `features`
-
-クライアントが要る機能の有無。判定とは別に、アプリが求めたときだけ API 系統ごとに 1 回問い合わせる。
-
-| 機能 | Misskey 系 | Mastodon 系 |
-|---|---|---|
-| カスタム絵文字 | `POST /api/emojis` が 200 | `GET /api/v1/custom_emojis` が 200 |
-| 検索 | `POST /api/meta` の `policies.canSearchNotes` など(非ログイン時の値) | v2 instance の `configuration.search.enabled` |
-
-絵文字一覧そのものは持たない(数百 KiB になる)。有無と取得先だけ。
-
-## 14. 再取得の間隔 
-
-| 記録 | 間隔 |
-|---|---|
-| auth が決まった | 7 日 |
-| 未対応 | 1 日 |
-| `undetermined` | 1 時間 |
-| NodeInfo の文書 | 1 日。`Cache-Control: max-age` が長ければそれに従い、上限 7 日 |
-| `/.well-known/nodeinfo` | max-age に従い、上限 7 日。文書の場所しか書いていないため |
-
-- ETag か Last-Modified があれば条件付きで取る(実測で 304 を返したのは 20 台中 6 台。Mastodon 系、PeerTube、wafrn)。304 なら確認時刻だけ更新
-- NodeInfo の name か version が前回と違えば、判定の記録を間隔を待たずに失効させる。名前で分岐するのではなく「変化」を合図にするだけ
-- ログイン失敗などでアプリが食い違いを報告したら失効させる(`Invalidate`、docs/API.md)
-
-## 15. 非公開アドレスの許可
-
-標準では 2 節どおり拒否する。呼び出し側がオプション(Go: `Options.AllowPrivate`、PHP: コンストラクタ引数)で明示したときだけ、`addresses.json` の `blocked` に入るアドレスへも接続する(自前の LAN 内サーバーやテスト用)。許可しても記録は通常どおり行い、`non_public` は立てない。既定値は拒否で、CLI もフラグ(`-allow-private`)を付けたときだけ許可する。
-
-## 16. 保存形式 schema 1 
-
-Store の JSON に `"schema": 1` を入れ、Go と PHP で同じ形にする。ホストごとに判定・段階・OAuth エンドポイント(`source: metadata | convention`)・`info`・probe ごとの結果・時刻を持つ。時刻は RFC 3339 の UTC、値が無いときはキーごと省く。
-
-## 17. 足すベクタ
-
-pixelfed、bridgy-fed、lemmy、peertube、pleroma(v1)、fedibird(v2、メタデータなし)、iceshrimp-net(メタデータあり、PKCE なし)、meisskey(サインイン方式なし)、firefish、mitra(text/plain の JSON 401)、snac(未判定)、redirect-to-www、redirect-to-subdomain、indieauth、nodeinfo-conditional-304、nodeinfo-version-changed、allow-private(許可時に接続する)
+| Misskey 系 | `misskey-miauth`、`misskey-miauth-anonymous-timeline`(mi.okin-jp.net で実測)、`misskey-oauth2-only`、`misskey-oauth2-without-pkce`、`misskey-no-signin`、`misskey-and-mastodon`、`firefish`、`meisskey` |
+| Mastodon 系 | `mastodon-pkce`(kmyblue、si.okin-jp.net で実測)、`mastodon-public-home`、`misskey-error-on-mastodon-path`、`friendica`(ien.okin-jp.net で実測)、`pleroma`(v1)、`mitra`(text/plain の 401、v1)、`pixelfed`・`fedibird`(v2、メタデータなし)、`iceshrimp-net`(メタデータあり、PKCE なし)、`bridgy-fed`(api_versions) |
+| IndieAuth | `indieauth`、`indieauth-link-header`、`indieauth-other-host` |
+| 未対応 | `lemmy`、`peertube`、`spa-fallback` |
+| 判定保留・打ち切り | `rate-limited`、`server-error-on-mastodon`、`misskey-miauth-network-error`、`waf-403-html`、`snac` |
+| リダイレクト | `redirect-not-followed`、`redirect-to-www`、`redirect-to-subdomain` |
+| NodeInfo | `nodeinfo-recorded`、`nodeinfo-other-host`、`nodeinfo-profile-parameter`、`nodeinfo-conditional-304`、`nodeinfo-version-changed` |
+| 記録と失効 | `invalidated` |
+| 接続先 | `private-refused`、`allow-private` |

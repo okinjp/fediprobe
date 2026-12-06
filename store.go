@@ -13,7 +13,7 @@ import (
 	"sync"
 )
 
-// Schema is the version of the Store's JSON (spec section 8).
+// Schema is the version of the Store's JSON (spec section 9).
 const Schema = 1
 
 // StoreFile is the JSON a FileStore keeps: {"schema": 1, "hosts": {...}}.

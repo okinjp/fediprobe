@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Fediprobe;
 
-/** When a host recorded before is asked again (SPEC.md section 7). Durations in seconds. */
+/** When a host recorded before is asked again (SPEC.md section 8). Durations in seconds. */
 final class Policy
 {
     public function __construct(

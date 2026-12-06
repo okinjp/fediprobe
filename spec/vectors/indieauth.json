@@ -1,6 +1,6 @@
 {
   "name": "indieauth",
-  "description": "IndieAuth(11 節): ホームページの link rel=indieauth-metadata から同じホストのメタデータを読む。API の系統は分からないので api は空",
+  "description": "IndieAuth(4 節): ホームページの link rel=indieauth-metadata から同じホストのメタデータを読む。API の系統は分からないので api は空",
   "responses": {
     "GET /": {
       "status": 200,

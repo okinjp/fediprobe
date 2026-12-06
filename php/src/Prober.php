@@ -378,7 +378,7 @@ final class Prober
         return [Server::YES, $v];
     }
 
-    /** IndieAuth (spec section 11): the home page's head, Link headers first. */
+    /** IndieAuth (spec section 4): the home page's head, Link headers first. */
     private function indieAuth(): array
     {
         $r = $this->request('GET', '/', ['accept' => 'text/html, application/xhtml+xml', 'limit' => self::HOME_LIMIT, 'raw' => true]);
@@ -492,7 +492,7 @@ final class Prober
     }
 
     /**
-     * NodeInfo (spec sections 4 and 14) into $rec, conditionally when $prev
+     * NodeInfo (spec sections 4 and 8) into $rec, conditionally when $prev
      * left validators. Returns whether the software name or version changed.
      */
     private function nodeInfo(Record $rec, ?Record $prev, Policy $pol): bool

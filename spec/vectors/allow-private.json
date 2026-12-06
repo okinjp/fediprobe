@@ -1,6 +1,6 @@
 {
   "name": "allow-private",
-  "description": "非公開アドレス(試験サーバーはループバック)でも、呼び出し側が許可したときは接続して通常どおり判定する(15 節)。non_public は立てない",
+  "description": "非公開アドレス(試験サーバーはループバック)でも、呼び出し側が許可したときは接続して通常どおり判定する(2 節)。non_public は立てない",
   "options": {
     "allow_private": true
   },

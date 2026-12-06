@@ -2,7 +2,7 @@ package fediprobe
 
 import "time"
 
-// Policy says when a host recorded before is asked again (spec section 7).
+// Policy says when a host recorded before is asked again (spec section 8).
 // Probing is the only traffic a client sends a server before anyone signs
 // in from it, so the result is kept and reused: a sign-in reads the record,
 // not the server.

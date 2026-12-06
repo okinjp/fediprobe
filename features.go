@@ -8,7 +8,7 @@ import (
 )
 
 // Features says whether the host offers what a client needs beyond the
-// sign-in (spec section 13). Each value is Yes, No or Unknown. The emoji
+// sign-in (spec section 7). Each value is Yes, No or Unknown. The emoji
 // list itself is not kept, only whether there is one and where.
 type Features struct {
 	CustomEmoji         string    `json:"custom_emoji"`

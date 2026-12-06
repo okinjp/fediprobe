@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// Info is reference information, never decided on (spec section 13): what
+// Info is reference information, never decided on (spec section 7): what
 // NodeInfo and /api/v2/instance said, when they were read anyway.
 type Info struct {
 	Software          *Software       `json:"software,omitempty"`
@@ -110,7 +110,7 @@ func (c NodeInfoCache) due(now time.Time) bool {
 	return !now.Before(c.WellKnown.ExpiresAt)
 }
 
-// nodeInfo checks NodeInfo (spec section 4 and 14) into rec, conditionally
+// nodeInfo checks NodeInfo (spec sections 4 and 8) into rec, conditionally
 // when prev holds validators. It reports whether the software name or
 // version changed from prev.
 func (r *probeRun) nodeInfo(rec *Record, prev *Record, pol Policy) bool {

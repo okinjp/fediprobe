@@ -41,7 +41,7 @@ final class Resolver
     }
 
     /**
-     * The host's features (spec section 13), asked once per probe of the
+     * The host's features (spec section 7), asked once per probe of the
      * host: they are kept with the record until it is probed again.
      *
      * @throws \InvalidArgumentException|NonPublic

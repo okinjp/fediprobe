@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// IndieAuth (spec section 11): the home page's head names the
+// IndieAuth (spec section 4): the home page's head names the
 // authorization server, either through an indieauth-metadata document or
 // through rel=authorization_endpoint and rel=token_endpoint. HTTP Link
 // headers come before the HTML.

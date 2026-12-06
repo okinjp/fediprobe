@@ -20,7 +20,7 @@ import (
 
 // The shared test vectors in spec/vectors are the language-neutral
 // definition of the flow; every implementation (Go, PHP, ...) runs them.
-// The format is spec/SPEC.md section 8.
+// The format is spec/SPEC.md section 10.
 
 type vecResponse struct {
 	Status       int               `json:"status"`

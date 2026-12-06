@@ -1,98 +1,252 @@
-# ライブラリ API 設計(草案)
+# ライブラリ API(v0)
 
-状態: 草案。判定フローの次版は spec/SPEC.md の 9 節以降。fedisum に組み込む前に固める。決まるまでは v0 として互換を気にせず変える。
+v0 の公開 API の実際。判定フローの定義は [spec/SPEC.md](../spec/SPEC.md)(節番号はそれを指す)。v0 の間は互換を気にせず変えることがある(5 節)。
 
 ## 1. 責務の線引き
 
-fediprobe が答えるのは「このホストに、どの API で、どの方式でログインできそうか。それはどこで、どれくらい確かか」まで。
+fediprobe が答えるのは「このホストに、どの API で、どの方式でログインできそうか。それはどこで、どれくらい確かか」と、求められたときの機能の有無まで。**機能の識別だけをする**。ログインの手続きはアプリ側。
 
 | fediprobe がする | アプリがする |
 |---|---|
-| 入力の正規化、非公開アドレスの拒否 | 許可ホスト(fedisum の allowed_hosts)の判定。**probe より前に**行う |
+| 入力の正規化・解釈、非公開アドレスの拒否 | 許可ホスト(fedisum の allowed_hosts)の判定。**probe より前に**行う |
 | 機能 probe と判定、根拠と確度 | 認可画面へのリダイレクト、state・PKCE verifier の保持 |
 | ログインに使うエンドポイントの提示 | アプリ登録(`/api/v1/apps` など)とその保存、トークン交換 |
-| 結果の保存と再利用、再 probe の判断 | ログイン後の API 呼び出し、権限・機能差の扱い |
-| アプリからの「記録が違った」報告の受け付け | 失敗を見つけたら報告する |
+| 機能(カスタム絵文字・検索)の有無 | ログイン後の API 呼び出し、権限・機能差の扱い |
+| 結果の保存と再利用、再 probe の判断 | 失敗を見つけたら `Invalidate` で報告する |
 
-## 2. 提供できる情報 / できない情報
+トークンなしで、何も作らないリクエストだけで分かる範囲に限る。Mastodon の `POST /api/v1/apps` は probe しない(登録すると相手にアプリが作られる。初回ログインの登録がその確認になる)。求める scope が通るか、ログインが成功するか、ログイン後の API の有無・レート制限は提供しない。早期終了のため、ログイン方式の一覧は網羅ではない(MiAuth が見つかれば Misskey の OAuth2 は調べない)。
 
-トークンなしで、何も作らないリクエストだけで分かる範囲に限る。
+## 2. Go(`gitlab.com/okin-jp-group/fediprobe`)
 
-**提供する**
-- API の系統: `misskey` / `mastodon` / なし
-- ログイン方式: 確認できたものを推奨順に。`miauth`、`misskey-oauth2`(PKCE 必須)、`mastodon-oauth`
-- OAuth のエンドポイント: 認可・トークン・アプリ登録、scope 一覧、PKCE(S256)対応。RFC 8414 メタデータから読む。メタデータが無い Mastodon 系(Friendica、古い Mastodon)は慣例のパス(`/oauth/authorize`、`/oauth/token`、`/api/v1/apps`)を「慣例」と明示して返す
-- 確度: 判定済み / 保留(理由: WAF などのブロック、レート制限、サーバーエラー、接続エラー)
-- 根拠: probe ごとの結果(デバッグ、テストベクタ作成用)
-- 参考情報: NodeInfo の実装名・バージョン(判定には使わない)
-- いつ調べたか、保存済みの結果か
-
-**提供しない / できない**(トークンが要る、または何かを作ってしまう)
-- アプリ登録が受け付けられるか(登録すると相手にアプリが作られる。初回ログイン時にアプリ側で確認)
-- 求める scope・権限が実際に通るか、ログインが成功するか
-- ミュート・フィルタ・ワードミュートなどログイン後の API の有無や版
-- レート制限の値、ストリーミングの有無
-
-早期終了のため、ログイン方式の一覧は網羅ではない(MiAuth が見つかれば Misskey の OAuth2 は調べない)。
-
-## 3. Go の型(案)
+### 結果の型
 
 ```go
-// Server は一つのホストについて分かったこと。JSON 形はそのまま Store と PHP 実装との共通形式。
 type Server struct {
-    Host      string
-    API       API          // "misskey" | "mastodon" | ""
-    SignIn    []Method     // 確認できた方式。先頭が推奨。空なら未対応か保留
-    OAuth     *OAuthServer // OAuth を使う方式があるとき
-    Software  Software     // 参考。判定に使わない
-    Status    Status       // "ok" | "undetermined"
-    Reason    Reason       // Status が undetermined のとき: "blocked" | "rate_limited" | "server_error" | "network"
-    Evidence  map[string]Outcome // probe 名 → yes/no/unknown
-    CheckedAt time.Time
-    Cached    bool         // 相手に問い合わせず保存済みの結果を返した
+    Host               string            `json:"host"`
+    Status             string            `json:"status"`                         // StatusOK | StatusUndetermined
+    Reason             string            `json:"reason,omitempty"`               // ReasonBlocked | ReasonRateLimited | ReasonServerError | ReasonNetwork
+    API                string            `json:"api,omitempty"`                  // APIMisskey | APIMastodon | ""
+    MastodonStage      string            `json:"mastodon_stage,omitempty"`       // StageV1 | StageV2 | StageMetadata | StageAPIVersions
+    MastodonAPIVersion int               `json:"mastodon_api_version,omitempty"` // api_versions.mastodon、そのまま
+    SignIn             []string          `json:"sign_in,omitempty"`              // 先頭が推奨
+    OAuth              *OAuthServer      `json:"oauth,omitempty"`
+    RedirectTo         string            `json:"redirect_to,omitempty"`          // 追わなかったリダイレクト先のホスト
+    Info               *Info             `json:"info,omitempty"`
+    Features           *Features         `json:"features,omitempty"`
+    Probes             map[string]string `json:"probes"`                         // probe 名 → Yes | No | Unknown | OtherHost
+    CheckedAt          time.Time         `json:"checked_at,omitzero"`
+    Cached             bool              `json:"cached,omitempty"`               // 相手に問い合わせず記録を返した
 }
+
+func (s Server) Preferred() string // SignIn の先頭、無ければ ""
 
 type OAuthServer struct {
-    Source                string   // "metadata"(RFC 8414)| "convention"(慣例のパス)
-    AuthorizationEndpoint string
-    TokenEndpoint         string
-    RegistrationEndpoint  string   // Mastodon の app_registration_endpoint、慣例なら /api/v1/apps
-    Scopes                []string // メタデータの scopes_supported。慣例なら空
-    PKCES256              bool
+    Source                string   `json:"source"` // SourceMetadata | SourceConvention | SourceLink
+    AuthorizationEndpoint string   `json:"authorization_endpoint"`
+    TokenEndpoint         string   `json:"token_endpoint"`
+    RegistrationEndpoint  string   `json:"registration_endpoint,omitempty"` // Mastodon のアプリ登録先
+    Scopes                []string `json:"scopes,omitempty"`                // scopes_supported(32 件まで)
+    PKCES256              bool     `json:"pkce_s256"`
 }
 
-func (s Server) Preferred() Method // SignIn の先頭、無ければ ""
+type Info struct {
+    Software          *Software       `json:"software,omitempty"` // Name, Version, Repository, Homepage
+    Protocols         []string        `json:"protocols,omitempty"`
+    OpenRegistrations *bool           `json:"open_registrations,omitempty"`
+    Usage             *Usage          `json:"usage,omitempty"` // Users{Total, ActiveMonth}, LocalPosts
+    Metadata          json.RawMessage `json:"metadata,omitempty"`
+    MastodonVersion   string          `json:"mastodon_version,omitempty"`
+    APIVersions       map[string]int  `json:"api_versions,omitempty"`
+    NodeInfoCheckedAt time.Time       `json:"nodeinfo_checked_at,omitzero"`
+}
+
+type Features struct {
+    CustomEmoji         string    `json:"custom_emoji"`                    // Yes | No | Unknown
+    CustomEmojiEndpoint string    `json:"custom_emoji_endpoint,omitempty"` // "METHOD path"
+    Search              string    `json:"search"`                          // 非ログイン時の値
+    CheckedAt           time.Time `json:"checked_at,omitzero"`
+}
 ```
 
-エンドポイントは **https で対象ホストと同じホストのものだけ採用**する(別ホストを指すメタデータは無視し、根拠に残す)。アプリがクライアント情報やコードを別ホストへ送らないようにするため。
+定数: probe の結果 `Yes` `No` `Unknown` `OtherHost`、`APIMisskey` `APIMastodon`、`AuthMiAuth` `AuthMisskeyOAuth2` `AuthMastodonOAuth` `AuthIndieAuth`、`StatusOK` `StatusUndetermined`、`ReasonBlocked` `ReasonRateLimited` `ReasonServerError` `ReasonNetwork`、`StageV1` `StageV2` `StageMetadata` `StageAPIVersions`、`SourceMetadata` `SourceConvention` `SourceLink`、probe 名 `ProbeMisskeyHTL` `ProbeMiAuth` `ProbeMastodonHTL` `ProbeOAuthMeta` `ProbeV2Instance` `ProbeIndieAuth` `ProbeNodeInfo`。
 
-## 4. Resolver(案)
+エンドポイントは **https で対象ホストと同じホストのものだけ**入る。アプリがクライアント情報やコードを別ホストへ送らないようにするため。
+
+### 入力
 
 ```go
-r := fediprobe.NewResolver(prober, store)
+func NormalizeHost(in string) (string, error) // "Host"、"https://host/"、"@user@host" → "host[:port]"(SPEC 1 節)
+func ParseInput(s string) (Input, error)     // 任意の前段。照会はしない
 
-srv, err := r.Resolve(ctx, "@user@example.social")
-// err: ErrInvalidHost(入力がホストでない)、ErrNonPublic(非公開アドレス、記録しない)、Store のエラー
+type Input struct {
+    Host     string // 正規化した host[:port]
+    Username string // 入力に含まれていれば、そのまま
+    Kind     string // "host" | "acct" | "profile-url" | "url"
+    Scheme   string // "https" | "http" | ""(書かれていなかった)
+}
 
-// ログインや API 呼び出しが記録と食い違ったら報告する。次の Resolve で再 probe する
-// (保留の記録には効かない。ブロック中の相手を叩き直さないため)。
-r.Invalidate(ctx, host, "token endpoint 404")
+func Public(ip net.IP) bool // spec/addresses.json の blocked に入らないか
 ```
 
-- 現在の `Resolve(ctx, input, stale bool)` の `stale` 引数は `Invalidate` に置き換える
-- 非公開アドレスはエラーで返す(使える情報が無いため)
-- 同じホストへの同時の問い合わせは 1 回の probe にまとめる(Go のみ。PHP は Store 側のロック)
-- 将来: ログイン後にアプリが知った事実(登録できた、HTL の scope が通った)を `Observe` で受け取り記録する。探索ループやテストベクタ作りに使う
+入力がホストでないときのエラーは専用の型を持たない(`fediprobe: not a host: …`)。
+
+### Prober
+
+```go
+func New(timeout time.Duration, userAgent string) *Prober
+
+type Prober struct {
+    Client       *http.Client
+    UserAgent    string
+    Scheme       string           // "https"(テスト以外)
+    AllowPrivate bool             // すべての probe で非公開アドレスへも接続する(使う前に設定)
+    Now          func() time.Time // nil なら time.Now
+}
+
+type Options struct {
+    NodeInfo     bool // NodeInfo も読む(+2 本)
+    AllowPrivate bool // この Probe 1 回だけ非公開アドレスを許す
+}
+
+func (p *Prober) Probe(ctx context.Context, host string, opts Options) (Server, error)
+func (p *Prober) Features(ctx context.Context, s Server) (Server, error)
+
+var ErrNonPublic error // 接続できるアドレスが無い。記録しない
+```
+
+- `New` のクライアントは非公開アドレスを拒否し、リダイレクトを追わず、プロキシを使わない。ゼロ値の `Prober` は使えない
+- `Probe` の `host` は正規化済みのもの。記録は使わず毎回問い合わせる
+- `Features` は `s.API` に応じて 2 本問い合わせ、`Features` を入れた `s` を返す(Mastodon では `Info.MastodonVersion`・`APIVersions` と段階も更新)。系統の分からないホストには何も送らない
+
+### Resolver と Store
+
+```go
+func NewResolver(p *Prober, s Store) *Resolver // Policy は DefaultPolicy
+
+type Resolver struct {
+    Prober *Prober
+    Store  Store
+    Policy Policy
+    Now    func() time.Time // nil なら time.Now
+}
+
+func (r *Resolver) Resolve(ctx context.Context, input string) (Server, error)
+func (r *Resolver) Features(ctx context.Context, input string) (Server, error)
+func (r *Resolver) Invalidate(ctx context.Context, input, reason string) error
+```
+
+- `Resolve` は入力を `NormalizeHost` で正規化し、記録が新しければ問い合わせずに返す(`Cached: true`)。期限が来ていれば probe し直し、NodeInfo だけ期限なら NodeInfo だけを条件付きで確かめる(SPEC 8 節)。エラーは入力の誤り、`ErrNonPublic`、Store のエラー
+- `Features` は `Resolve` してから、記録に features が無いときだけ問い合わせて記録する。次の再 probe まで保持する
+- `Invalidate` は「記録どおりにやったら失敗した」の報告。サインイン方式が決まった記録は次の `Resolve` で probe し直す。`undetermined` の記録には効かず、未対応の記録は間隔が変わらない
+- 同じホストへの同時の `Resolve` / `Features` は 1 回にまとめる。非公開アドレスの許可は `Prober.AllowPrivate` で行う
+
+```go
+type Store interface {
+    Get(ctx context.Context, host string) (*Record, error) // 未記録なら nil, nil
+    Put(ctx context.Context, rec Record) error
+}
+type Lister interface { List(ctx context.Context) ([]Record, error) }
+
+type Record struct {
+    Server                          // Cached は保存しない
+    FirstSeen     time.Time         `json:"first_seen,omitzero"`
+    Invalidated   string            `json:"invalidated,omitempty"`
+    InvalidatedAt time.Time         `json:"invalidated_at,omitzero"`
+    NodeInfo      NodeInfoCache     `json:"nodeinfo_cache,omitzero"`
+}
+
+type NodeInfoCache struct {
+    WellKnown Validators `json:"well_known,omitzero"`
+    Href      string     `json:"href,omitempty"`
+    Document  Validators `json:"document,omitzero"`
+}
+type Validators struct { ETag, LastModified string; CheckedAt, ExpiresAt time.Time } // タグ省略: etag, last_modified, checked_at, expires_at
+
+type MemoryStore struct{ /* ゼロ値で使える */ } // Store と Lister
+type FileStore struct{ Path string }            // Store と Lister。JSON 1 ファイル(schema 1)を毎回読み書きする
+
+const Schema = 1
+type StoreFile struct { Schema int; Hosts map[string]Record } // タグ省略: schema, hosts
+func ReadStoreFile(b []byte) (map[string]Record, error)
+func WriteStoreFile(m map[string]Record) ([]byte, error)
+```
+
+`FileStore` は小さなキャッシュ用(CLI や単一プロセス)。プロセス内の排他だけで、書き込みは一時ファイルからの rename。DB に置くなら `Store` を実装する。共有キャッシュのサービスにするなら、このモジュールに HTTP を被せて共有の `Store` を持たせる。
+
+### Policy
+
+```go
+type Policy struct {
+    Found, NotFound, Undetermined time.Duration // 7 日、1 日、1 時間
+    NodeInfo, NodeInfoMax         time.Duration // 1 日、7 日
+}
+var DefaultPolicy Policy
+
+func (p Policy) Due(rec *Record, now time.Time) (probe, nodeInfo bool)
+func (p Policy) DocumentTTL(cacheControl string) time.Duration
+func (p Policy) WellKnownTTL(cacheControl string) time.Duration
+```
+
+## 3. PHP(`php/`、名前空間 `Fediprobe\`)
+
+PHP 8.2 以上、ext-curl・ext-json・ext-mbstring。Composer の PSR-4(`Fediprobe\` → `php/src/`)。JSON の形・定数の値は Go と同じ。
+
+| Go | PHP |
+|---|---|
+| `Server`、`Preferred()` | `Server`(公開プロパティ `host`、`status`、`reason`、`api`、`mastodonStage`、`mastodonApiVersion`、`signIn`、`oauth`、`redirectTo`、`info`、`features`、`probes`、`checkedAt`、`cached`)、`preferred()`、`undetermined()`、`toArray()` / `fromArray()` |
+| 定数 `Yes`、`APIMisskey` など | `Server::YES`、`Server::API_MISSKEY`、`Server::AUTH_MIAUTH`、`Server::STAGE_V2`、`Server::PROBE_NODEINFO` など |
+| `OAuthServer` | `OAuthServer`(`source`、`authorizationEndpoint`、`tokenEndpoint`、`registrationEndpoint`、`scopes`、`pkceS256`、`SOURCE_*`) |
+| `Info`、`Features`、`NodeInfoCache`、`Record` | 同名のクラス |
+| `New(timeout, ua)` | `new Prober(new CurlTransport($timeout), $userAgent)`。コンストラクタは `(Transport $transport, string $userAgent = '', string $scheme = 'https', ?callable $now = null)` |
+| `Prober.Probe(ctx, host, Options{NodeInfo})` | `$prober->probe(string $host, bool $nodeInfo = false): Server` |
+| `Prober.Features` | `$prober->features(Server $s, ?\DateTimeImmutable $now = null): Server` |
+| `Options.AllowPrivate` / `Prober.AllowPrivate` | `new CurlTransport(10.0, null, allowPrivate: true)`(Transport 単位) |
+| `ErrNonPublic` | 例外 `NonPublic`。入力の誤りは `\InvalidArgumentException` |
+| `NormalizeHost`、`Public` | `Host::normalize()`、`Host::isPublic()` |
+| `ParseInput`、`Input` | `Input::parse()`、`Input`(readonly の `host`、`username`、`kind`、`scheme`) |
+| `NewResolver(p, s)` | `new Resolver(Prober $prober, Store $store, Policy $policy = new Policy(), ?callable $now = null)` |
+| `Resolve` / `Features` / `Invalidate` | `resolve(string $input): Server` / `features(string $input): Server` / `invalidate(string $input, string $reason): void` |
+| `Store`、`Lister` | `Store` インターフェース(`get(string $host): ?Record`、`put(Record $rec): void`、`list(): array`) |
+| `MemoryStore`、`FileStore` | `MemoryStore`、`new FileStore(string $path)`(Go と同じファイル。排他ロックをかけて読み書きする) |
+| `StoreFile`、`Schema` | `StoreFile::read()`、`StoreFile::write()`、`StoreFile::SCHEMA` |
+| `Policy`、`DefaultPolicy` | `new Policy()`(秒で `found`、`notFound`、`undetermined`、`nodeInfo`、`nodeInfoMax`)、`due()`、`documentTTL()`、`wellKnownTTL()` |
+
+- PHP の Resolver は同時の問い合わせをまとめない(1 リクエスト 1 プロセスのため)。`FileStore` のロックでファイルを守り、DB の Store ならホスト単位のロックを足す
+- `Transport`(`send(string $method, string $url, ?string $body, array $headers): Response`)を差し替えられる。`CurlTransport` は自分で名前を引いて非公開アドレスを落とし、検査したアドレスに curl を固定する
+
+## 4. CLI(`cmd/fediprobe`)
+
+1 ホスト 1 行の JSON(Server の形)を出す。ホストは 1 つずつ順に問い合わせる。
+
+```sh
+fediprobe host...                                  # 毎回 probe(NodeInfo も読む)
+fediprobe -cache servers.json host...              # 新しい記録は再利用、無いか古ければ probe して記録
+fediprobe -cache servers.json -invalidate 理由 host # 記録が違ったと報告してから resolve
+fediprobe -features host...                        # 機能も問い合わせる
+fediprobe -allow-private host...                   # 非公開アドレスにも接続する
+fediprobe -cache servers.json -stats               # 実装名 × API ごとのホスト数
+```
+
+| フラグ | 意味 |
+|---|---|
+| `-cache file` | 記録を置く JSON(schema 1、`FileStore`)。付けると `Resolver` を使う |
+| `-invalidate reason` | `-cache` と併用。各ホストを `Invalidate` してから resolve する |
+| `-features` | `Features` も問い合わせる |
+| `-allow-private` | 非公開アドレスへの接続を許す |
+| `-stats` | `-cache` と併用。記録を実装名 × API で数える |
+| `-timeout d` | 1 リクエストのタイムアウト(既定 `10s`) |
+
+非公開アドレスのホストは `{"input": "…", "error": "non_public"}` を出して続け、終了コード 1。その他のエラーはその場で終了コード 1。User-Agent は `fediprobe/0.2 (+https://gitlab.com/okin-jp-group/fediprobe)`。
 
 ## 5. 安定性
 
-- 型の名前と JSON のキーは Go・PHP・spec で揃える。Store の JSON に `"schema": 1` を入れ、形を変えるときは上げる
-- `Evidence` のキーと値は増えることがある。アプリは `API`・`SignIn`・`OAuth`・`Status` だけを見て分岐する
-- fedisum に組み込んで動いたら v0.1.0 のタグを打つ。GitHub 公開はその後
+- v0 の間は型・関数・JSON が変わりうる。fedisum に組み込んで動いたら v0.1.0 のタグを打つ。GitHub 公開はその後
+- 型の名前と JSON のキーは Go・PHP・spec で揃える。Store の JSON は `"schema": 1`。形を変えるときは上げる
+- `Probes` のキーと値、`Info` の項目は増えることがある。アプリは `API`・`SignIn`(`Preferred()`)・`OAuth`・`Status` だけを見て分岐する
 
 ## 6. fedisum での使い方(想定)
 
-1. ログイン画面でホストを受け取る → allowed_hosts を確認 → `Resolve`
-2. `Preferred()` で分岐: `miauth` は今の流れ、`mastodon-oauth` は登録(`RegistrationEndpoint`)→ x/oauth2 で認可(PKCE があれば付ける)、`misskey-oauth2` は x/oauth2 + PKCE
-3. `Status == undetermined` なら「今は判定できない、時間をおいて」と表示。SignIn が空で ok なら「未対応のサーバー」
+1. ログイン画面で入力を受け取る(必要なら `ParseInput` でホストを取る)→ allowed_hosts を確認 → `Resolve`
+2. `Preferred()` で分岐: `miauth` は今の流れ、`mastodon-oauth` は `OAuth.RegistrationEndpoint` で登録 → 認可(`PKCES256` なら PKCE を付ける)、`misskey-oauth2` は OAuth2 + PKCE、`indieauth` は未対応として扱うか別の流れ
+3. `Status == undetermined` なら「今は判定できない、時間をおいて」と表示。`RedirectTo` があれば利用者に確認してそのホストで `Resolve`。SignIn が空で ok なら「未対応のサーバー」
 4. 認可・トークン交換・HTL 取得が記録と食い違ったら `Invalidate`

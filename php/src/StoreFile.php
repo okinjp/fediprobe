@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Fediprobe;
 
-/** The store's JSON, schema 1 (spec/SPEC.md section 8): {"schema": 1, "hosts": {...}}. */
+/** The store's JSON, schema 1 (spec/SPEC.md section 9): {"schema": 1, "hosts": {...}}. */
 final class StoreFile
 {
     public const SCHEMA = 1;

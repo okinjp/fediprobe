@@ -21,7 +21,7 @@ final class CurlTransport implements Transport
      * @param float $timeout seconds, per request
      * @param (callable(string):bool)|null $allowAddress default Host::isPublic; tests only
      * @param bool $allowPrivate connect to loopback, private and other non-public addresses too
-     *                           (spec section 15: a server on the LAN, tests). Default: refused.
+     *                           (spec section 2: a server on the LAN, tests). Default: refused.
      */
     public function __construct(private readonly float $timeout = 10.0, ?callable $allowAddress = null, bool $allowPrivate = false)
     {
