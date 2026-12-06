@@ -258,7 +258,11 @@ func NormalizeHost(in string) (string, error) {
 		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || strings.Contains(s, "#") {
 		return "", fmt.Errorf("fediprobe: not a host: %q", in)
 	}
-	return strings.ToLower(u.Host), nil
+	h, err := canonicalHost(u.Host)
+	if err != nil {
+		return "", fmt.Errorf("fediprobe: not a host: %q", in)
+	}
+	return h, nil
 }
 
 // Probe probes host (already normalized) and decides API and sign-in.

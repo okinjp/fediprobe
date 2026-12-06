@@ -106,6 +106,24 @@
       "kind": "acct",
       "scheme": "",
       "username": "okin_p"
+    },
+    "https://Example.COM.:443/@a": {
+      "host": "example.com",
+      "username": "a",
+      "kind": "profile-url",
+      "scheme": "https"
+    },
+    "https://例え.jp/@a": {
+      "host": "xn--r8jz45g.jp",
+      "username": "a",
+      "kind": "profile-url",
+      "scheme": "https"
+    },
+    "https://h.example/@a@例え.jp": {
+      "host": "xn--r8jz45g.jp",
+      "username": "a",
+      "kind": "profile-url",
+      "scheme": "https"
     }
   },
   "description": "入力の解釈 (ParseInput / Input::parse)。null はエラー。username と scheme は分からなければ空文字。http はエラーにせず scheme で返し、捨てるかはアプリが決める。"

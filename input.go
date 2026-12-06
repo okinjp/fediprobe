@@ -75,7 +75,11 @@ func parseURLInput(t, orig string) (Input, error) {
 	if err != nil || u.Hostname() == "" || u.User != nil {
 		return Input{}, fmt.Errorf("fediprobe: not an input: %q", orig)
 	}
-	in := Input{Host: strings.ToLower(u.Host), Kind: "url", Scheme: scheme}
+	host, err := canonicalHost(u.Host)
+	if err != nil {
+		return Input{}, fmt.Errorf("fediprobe: not an input: %q", orig)
+	}
+	in := Input{Host: host, Kind: "url", Scheme: scheme}
 	trimmed := strings.Trim(u.EscapedPath(), "/")
 	if trimmed == "" {
 		return in, nil

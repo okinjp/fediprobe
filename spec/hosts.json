@@ -1,5 +1,5 @@
 {
-  "description": "入力を host[:port](小文字)にする。null はエラー。",
+  "description": "入力を host[:port] にする。小文字、末尾のドットと :443 を落とし、非 ASCII のラベルは Punycode(xn--)にする。null はエラー。",
   "cases": {
     "Mi.Okin-JP.net": "mi.okin-jp.net",
     "https://mi.okin-jp.net/": "mi.okin-jp.net",
@@ -18,6 +18,17 @@
     "a.example#x": null,
     "ftp://a.example": null,
     "https://": null,
-    "a example": null
+    "a example": null,
+    "Example.COM.": "example.com",
+    "example.com:443": "example.com",
+    "https://example.com:443/": "example.com",
+    "例え.jp": "xn--r8jz45g.jp",
+    "@user@例え.JP": "xn--r8jz45g.jp",
+    "xn--r8jz45g.jp": "xn--r8jz45g.jp",
+    "ミスキー.example": "xn--nckxa7i0e.example",
+    "bücher.example": "xn--bcher-kva.example",
+    "[2001:db8::1]:443": "[2001:db8::1]",
+    "a..example": null,
+    ".": null
   }
 }

@@ -39,8 +39,118 @@ final class Host
         ) {
             throw new \InvalidArgumentException(sprintf('fediprobe: not a host: "%s"', $in));
         }
-        $host = strtolower($u['host']);
-        return isset($u['port']) ? $host . ':' . $u['port'] : $host;
+        try {
+            return self::canonical($u['host'], isset($u['port']) ? (string) $u['port'] : '');
+        } catch (\InvalidArgumentException) {
+            throw new \InvalidArgumentException(sprintf('fediprobe: not a host: "%s"', $in));
+        }
+    }
+
+    /**
+     * One cache key per server (SPEC.md section 1): lower case, no trailing
+     * dot, no :443, non-ASCII labels as Punycode (RFC 3492, "xn--"). No UTS 46
+     * mapping or normalization, so every implementation gives the same key.
+     *
+     * @throws \InvalidArgumentException
+     */
+    public static function canonical(string $host, string $port): string
+    {
+        if ($port === '443') {
+            $port = '';
+        }
+        if (str_starts_with($host, '[')) {
+            $host = strtolower($host);
+        } else {
+            $host = str_ends_with($host, '.') ? substr($host, 0, -1) : $host;
+            if ($host === '') {
+                throw new \InvalidArgumentException('bad host');
+            }
+            $labels = explode('.', $host);
+            foreach ($labels as $i => $l) {
+                $l = mb_strtolower($l, 'UTF-8');
+                if ($l === '') {
+                    throw new \InvalidArgumentException('empty label');
+                }
+                if (preg_match('/[^\x00-\x7f]/', $l)) {
+                    $l = 'xn--' . self::punycode($l);
+                }
+                if (strlen($l) > 63 || strpbrk($l, " \t\r\n\0\x7f/\\@:?#%[]") !== false) {
+                    throw new \InvalidArgumentException('bad label');
+                }
+                $labels[$i] = $l;
+            }
+            $host = implode('.', $labels);
+        }
+        return $port !== '' ? $host . ':' . $port : $host;
+    }
+
+    /** RFC 3492 section 6.3, one label. */
+    private static function punycode(string $label): string
+    {
+        if (!mb_check_encoding($label, 'UTF-8')) {
+            throw new \InvalidArgumentException('bad label');
+        }
+        $cps = array_map('mb_ord', mb_str_split($label, 1, 'UTF-8'));
+        $out = '';
+        foreach ($cps as $c) {
+            if ($c < 0x80) {
+                $out .= chr($c);
+            } elseif ($c < 0xa0 || ($c >= 0xd800 && $c <= 0xdfff)) {
+                throw new \InvalidArgumentException('bad label');
+            }
+        }
+        $b = $h = strlen($out);
+        if ($b > 0) {
+            $out .= '-';
+        }
+        $n = 128;
+        $delta = 0;
+        $bias = 72;
+        $digit = static fn (int $d): string => chr($d < 26 ? ord('a') + $d : ord('0') + $d - 26);
+        $adapt = static function (int $delta, int $num, bool $first): int {
+            $delta = $first ? intdiv($delta, 700) : intdiv($delta, 2);
+            $delta += intdiv($delta, $num);
+            $k = 0;
+            while ($delta > intdiv(35 * 26, 2)) {
+                $delta = intdiv($delta, 35);
+                $k += 36;
+            }
+            return $k + intdiv(36 * $delta, $delta + 38);
+        };
+        $total = count($cps);
+        while ($h < $total) {
+            $m = PHP_INT_MAX;
+            foreach ($cps as $c) {
+                if ($c >= $n && $c < $m) {
+                    $m = $c;
+                }
+            }
+            $delta += ($m - $n) * ($h + 1);
+            $n = $m;
+            foreach ($cps as $c) {
+                if ($c < $n) {
+                    $delta++;
+                }
+                if ($c === $n) {
+                    $q = $delta;
+                    for ($k = 36; ; $k += 36) {
+                        $t = max(1, min(26, $k - $bias));
+                        if ($q < $t) {
+                            break;
+                        }
+                        $out .= $digit($t + ($q - $t) % (36 - $t));
+                        $q = intdiv($q - $t, 36 - $t);
+                    }
+                    $out .= $digit($q);
+                    $bias = $adapt($delta, $h + 1, $h === $b);
+                    $delta = 0;
+                    $h++;
+                }
+            }
+            $delta++;
+            $n++;
+        }
+        return $out;
     }
 
     /** Whether $ip may be contacted. An IPv4-mapped IPv6 address is judged as IPv4. */

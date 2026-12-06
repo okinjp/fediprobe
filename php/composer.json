@@ -5,10 +5,13 @@
     "require": {
         "php": ">=8.2",
         "ext-curl": "*",
-        "ext-json": "*"
+        "ext-json": "*",
+        "ext-mbstring": "*"
     },
     "autoload": {
-        "psr-4": {"Fediprobe\\": "src/"}
+        "psr-4": {
+            "Fediprobe\\": "src/"
+        }
     },
     "scripts": {
         "test": "php tests/run.php"

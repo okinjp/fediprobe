@@ -78,9 +78,10 @@ final class Input
         if ($u === false || ($u['host'] ?? '') === '' || isset($u['user']) || isset($u['pass'])) {
             throw new \InvalidArgumentException(sprintf('fediprobe: not an input: "%s"', $orig));
         }
-        $host = strtolower($u['host']);
-        if (isset($u['port'])) {
-            $host .= ':' . $u['port'];
+        try {
+            $host = Host::canonical($u['host'], isset($u['port']) ? (string) $u['port'] : '');
+        } catch (\InvalidArgumentException) {
+            throw new \InvalidArgumentException(sprintf('fediprobe: not an input: "%s"', $orig));
         }
         $trimmed = trim($u['path'] ?? '', '/');
         if ($trimmed === '') {
