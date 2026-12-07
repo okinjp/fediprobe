@@ -3,7 +3,7 @@
   "updated": "2026-12-07",
   "names": [
     {"name": "activityrelay", "status": "checked", "verdict": "none", "checked_at": "2026-12-06", "note": "2026-12-06 の探索コマンド(1 台、リレー)"},
-    {"name": "akkoma", "status": "vector", "verdict": "mastodon / mastodon-oauth", "checked_at": "2026-12-06", "vectors": ["pleroma"], "note": "SURVEY 追補 2: 3 台ともメタデータなし(慣例)。Pleroma と同じ挙動"},
+    {"name": "akkoma", "status": "vector", "verdict": "mastodon / mastodon-oauth(v1)", "checked_at": "2026-12-08", "vectors": ["akkoma"], "note": "SURVEY 追補 2(3 台ともメタデータなし)・追補 5(3.20.0、v2 instance は 404 で v1。Pleroma 2.7 以降と違う)"},
     {"name": "alvanista", "status": "checked", "verdict": "none", "checked_at": "2026-12-06", "note": "SURVEY: API は www へ 301、www 側にも API なし"},
     {"name": "aoderelay", "status": "checked", "verdict": "none", "checked_at": "2026-12-06", "note": "2026-12-06 の探索コマンド(3 台、リレー)"},
     {"name": "blobcat", "status": "checked", "verdict": "none", "checked_at": "2026-12-06", "note": "初版の known.json から(由来の記録なし)。次の再確認で確かめる"},
@@ -58,7 +58,7 @@
     {"name": "peertube", "status": "vector", "verdict": "none", "checked_at": "2026-12-06", "vectors": ["peertube"]},
     {"name": "piefed", "status": "checked", "verdict": "none", "checked_at": "2026-12-06", "note": "SURVEY: FediDB 11〜50 位"},
     {"name": "pixelfed", "status": "vector", "verdict": "mastodon / mastodon-oauth", "checked_at": "2026-12-06", "vectors": ["pixelfed"]},
-    {"name": "pleroma", "status": "vector", "verdict": "mastodon / mastodon-oauth", "checked_at": "2026-12-06", "vectors": ["pleroma", "pleroma-old"]},
+    {"name": "pleroma", "status": "vector", "verdict": "mastodon / mastodon-oauth(2.7.0 以降は v2、それより前は v1)", "checked_at": "2026-12-08", "vectors": ["pleroma", "pleroma-2-5", "pleroma-old"], "note": "SURVEY 追補 5(2.12.0・2.10.2 は v2、2.5.0 は v1。/api/v2/instance は 2.7.0 から)"},
     {"name": "plume", "status": "checked", "verdict": "none", "checked_at": "2026-12-06", "note": "SURVEY: FediDB 11〜50 位"},
     {"name": "seiran", "status": "vector", "verdict": "misskey / miauth", "checked_at": "2026-12-06", "vectors": ["misskey-miauth", "seiran", "seiran-also-mastodon"], "note": "SURVEY: FediDB 11〜50 位"},
     {"name": "sharkey", "status": "vector", "verdict": "misskey / miauth", "checked_at": "2026-12-06", "vectors": ["misskey-miauth"], "note": "SURVEY: FediDB 11〜50 位"},
