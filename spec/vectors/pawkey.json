@@ -1,6 +1,6 @@
 {
   "name": "pawkey",
-  "description": "Pawkey 2025.4.4(Sharkey のフォーク、2026-12-07 の実測、探索コマンド): HTL 401 JSON と MiAuth で決まる(メタデータに S256 もあるが MiAuth が先)。also_mastodon で Mastodon 側も確かめた: Mastodon timeline は 401 JSON、メタデータは Misskey の scope 一覧(read:account など、Mastodon の read・write なし)、S256 あり、登録先なし。2026-12-07 の決定で Mastodon 側はこのメタデータを使わない(scopes_supported に read・write が無い)ので、/api/v2/instance を尋ねて段階 v1・慣例パスの secondary になる(以前は段階 metadata)。oauth_metadata は yes のまま。実測時は /api/v2/instance を尋ねていない(当時はメタデータで段階が決まった)ため応答を持たず、ベクタでは既定の 404 で v1。実サーバーが答えれば v2 になりうるので、次に実測するとき確かめる。確かめたのは 1 台。NodeInfo の metadata(サーバー名・説明・管理者)は削った。NodeInfo の homepage・repository(個人のフォージ)も削った",
+  "description": "Pawkey 2025.4.4(Sharkey のフォーク、2026-12-07 の実測、探索コマンド): HTL 401 JSON と MiAuth で決まる(メタデータに S256 もあるが MiAuth が先)。also_mastodon で Mastodon 側も確かめた: Mastodon timeline は 401 JSON、メタデータは Misskey の scope 一覧(read:account など、Mastodon の read・write なし)、S256 あり、登録先なし。2026-12-07 の決定で Mastodon 側はこのメタデータを使わない(scopes_supported に read・write が無い)ので、/api/v2/instance を尋ねて段階 v1・慣例パスの secondary になる(以前は段階 metadata)。oauth_metadata は yes のまま。/api/v2/instance は 2026-12-07 23:45 JST に追加で実測し、Misskey 形式の 404 JSON(UNKNOWN_API_ENDPOINT)を確認したので段階 v1 で確定。確かめたのは 1 台。NodeInfo の metadata(サーバー名・説明・管理者)は削った。NodeInfo の homepage・repository(個人のフォージ)も削った",
   "options": {
     "nodeinfo": true,
     "also_mastodon": true
@@ -44,6 +44,11 @@
       "headers": {
         "Cache-Control": "private, max-age=0, must-revalidate"
       }
+    },
+    "GET /api/v2/instance": {
+      "status": 404,
+      "content_type": "application/json; charset=utf-8",
+      "body": "{\"error\":{\"message\":\"Unknown API endpoint.\",\"code\":\"UNKNOWN_API_ENDPOINT\",\"id\":\"2ca3b769-540a-4f08-9dd5-b5a825b6d0f1\",\"kind\":\"client\"}}"
     }
   },
   "default": {
