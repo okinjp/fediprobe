@@ -677,8 +677,9 @@ func (r *probeRun) send(method, rawURL string, o reqOpts, other bool) response {
 	for k, v := range o.headers {
 		req.Header.Set(k, v)
 	}
-	if !r.p.AllowPrivate && r.ctx.Value(allowKey{}) != nil {
-		req.Close = true // a connection allowed for this probe only is not pooled
+	if r.p.AllowPrivate || r.ctx.Value(allowKey{}) != nil {
+		req.Close = true // a connection to a non-public address is not pooled:
+		// turning AllowPrivate off must not reuse one made while it was on
 	}
 	resp, err := r.p.Client.Do(req)
 	if err != nil {
@@ -747,9 +748,13 @@ func (r *probeRun) noteRedirect(loc string) {
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return
 	}
-	h := strings.ToLower(u.Host)
-	if (u.Scheme == "https" && strings.HasSuffix(h, ":443")) || (u.Scheme == "http" && strings.HasSuffix(h, ":80")) {
-		h = h[:strings.LastIndex(h, ":")]
+	host := u.Host
+	if u.Scheme == "http" && strings.HasSuffix(host, ":80") {
+		host = host[:strings.LastIndex(host, ":")]
+	}
+	h, err := canonicalHost(host)
+	if err != nil {
+		return
 	}
 	if h != r.host {
 		r.redirectTo = h

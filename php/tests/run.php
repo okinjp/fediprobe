@@ -301,6 +301,28 @@ try {
     check(true, 'loopback refused');
 }
 
+// 3b. the injected clock is the time everywhere, and redirect_to is canonical
+$fixed = Time::parse('2026-12-06T00:00:00Z');
+$redir = new class implements Transport {
+    public function send(string $method, string $url, ?string $body, array $headers): Response
+    {
+        return new Response(302, '', '', ['location' => ['https://例え.jp.:443/about']]);
+    }
+};
+$p = new Prober($redir, 'fediprobe-test', 'https', fn () => $fixed);
+check((new ReflectionProperty($p, 'now'))->getValue($p) == $fixed, 'the clock starts at the injected time');
+$s = $p->probe('vector.example');
+check($s->checkedAt == $fixed, 'checkedAt is the injected clock: ' . Time::format($s->checkedAt));
+check($s->redirectTo === 'xn--r8jz45g.jp', "redirect_to is canonical: {$s->redirectTo}");
+$s->api = Server::API_MISSKEY;
+$s = $p->features($s);
+check($s->features?->checkedAt == $fixed, 'features checkedAt is the injected clock: ' . Time::format($s->features?->checkedAt));
+// both families from /etc/hosts (a dual-stack name keeps its IPv6 address)
+$hostsFile = new ReflectionMethod(CurlTransport::class, 'hostsFileAddresses');
+$both = $hostsFile->invoke(null, 'localhost', "127.0.0.1 localhost\n::1 localhost ip6-localhost\n192.0.2.1 other.example\n");
+check($both === ['127.0.0.1', '::1'], 'hosts file gives both families: ' . json_encode($both));
+check($hostsFile->invoke(null, 'absent.example', "127.0.0.1 localhost\n") === [], 'hosts file miss is empty');
+
 // 4. hosts, addresses
 foreach (spec('hosts.json')['cases'] as $in => $want) {
     try {

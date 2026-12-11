@@ -152,6 +152,15 @@ func TestNoRedirect(t *testing.T) {
 	}
 }
 
+func TestRedirectCanonical(t *testing.T) {
+	c := probe(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://\u4f8b\u3048.jp.:443"+r.URL.Path, http.StatusFound)
+	}))
+	if c.RedirectTo != "xn--r8jz45g.jp" {
+		t.Fatalf("redirect_to = %q, want the canonical punycode host", c.RedirectTo)
+	}
+}
+
 func TestNormalizeHost(t *testing.T) {
 	var spec struct{ Cases map[string]*string }
 	readSpec(t, "spec/hosts.json", &spec)
@@ -207,6 +216,16 @@ func TestNewRefusesPrivate(t *testing.T) {
 	// and the next probe without it is refused again (no pooled connection)
 	if _, err = p.Probe(context.Background(), strings.TrimPrefix(srv.URL, "https://"), Options{}); !errors.Is(err, ErrNonPublic) || rc.count() != 0 {
 		t.Fatalf("refused again: %v", err)
+	}
+	// the same for the prober-wide switch: on, it connects; off again, the
+	// connection made while it was on must not be reused from the pool
+	p.AllowPrivate = true
+	if _, err = p.Probe(context.Background(), strings.TrimPrefix(srv.URL, "https://"), Options{}); errors.Is(err, ErrNonPublic) || rc.count() == 0 {
+		t.Fatalf("AllowPrivate on did not connect: %v", err)
+	}
+	p.AllowPrivate = false
+	if _, err = p.Probe(context.Background(), strings.TrimPrefix(srv.URL, "https://"), Options{}); !errors.Is(err, ErrNonPublic) || rc.count() != 0 {
+		t.Fatalf("refused after AllowPrivate off: %v", err)
 	}
 }
 

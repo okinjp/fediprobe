@@ -106,18 +106,23 @@ final class CurlTransport implements Transport
         if (filter_var($name, FILTER_VALIDATE_IP) !== false) {
             return [$name];
         }
-        // System resolver first: it consults /etc/hosts, so names defined
-        // there (localhost in the tests) resolve at once. dns_get_record
-        // queries DNS directly and ignores /etc/hosts, so the same names
-        // cost a DNS timeout (measured 5 s per request on this VM).
+        // Both families, as the Go resolver returns them: a dual-stack host
+        // must not lose its IPv6 addresses just because IPv4 answered.
+        // System resolver first for IPv4: it consults /etc/hosts, so names
+        // defined there (localhost in the tests) resolve at once.
+        // dns_get_record queries DNS directly and ignores /etc/hosts, so the
+        // same names cost a DNS timeout (measured 5 s per request on this
+        // VM); names in /etc/hosts therefore take both families from there
+        // and are not asked of DNS, as getaddrinfo stops at the files entry.
+        $hosts = self::hostsFileAddresses($name);
+        if ($hosts !== []) {
+            return $hosts;
+        }
         $out = @gethostbynamel($name) ?: [];
-        if ($out === []) {
-            // No A record: the host may be IPv6-only, so ask DNS for AAAA.
-            $recs = @dns_get_record($name, DNS_AAAA);
-            foreach ($recs ?: [] as $r) {
-                if (isset($r['ipv6'])) {
-                    $out[] = $r['ipv6'];
-                }
+        $recs = @dns_get_record($name, DNS_AAAA);
+        foreach ($recs ?: [] as $r) {
+            if (isset($r['ipv6'])) {
+                $out[] = $r['ipv6'];
             }
         }
         if ($out === []) {
@@ -125,4 +130,38 @@ final class CurlTransport implements Transport
         }
         return array_values(array_unique($out));
     }
+
+    /**
+     * The addresses /etc/hosts gives $name (both families), or [] when the
+     * name is not in it. $contents is for tests; null reads the file.
+     *
+     * @return list<string>
+     */
+    private static function hostsFileAddresses(string $name, ?string $contents = null): array
+    {
+        $contents ??= @file_get_contents('/etc/hosts');
+        if ($contents === false) {
+            return [];
+        }
+        $out = [];
+        foreach (preg_split('/\R/', $contents) ?: [] as $line) {
+            $line = trim(explode('#', $line, 2)[0]);
+            if ($line === '') {
+                continue;
+            }
+            $parts = preg_split('/\s+/', $line) ?: [];
+            $addr = array_shift($parts);
+            if ($addr === null || filter_var($addr, FILTER_VALIDATE_IP) === false) {
+                continue;
+            }
+            foreach ($parts as $alias) {
+                if (strcasecmp($alias, $name) === 0) {
+                    $out[] = $addr;
+                    break;
+                }
+            }
+        }
+        return array_values(array_unique($out));
+    }
+
 }

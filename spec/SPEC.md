@@ -71,7 +71,7 @@ Resolve の入力はこの正規化を通る(Go: `NormalizeHost`、PHP: `Host::n
 - 応答本文は 256 KiB まで読む(ホームページは 64 KiB、4 節)
 - 対象ホスト以外に送るのは、別ホストを指す IndieAuth メタデータ文書の 1 本だけ(4 節。ほかに任意の部品 `LookupAccountHost` が追うリダイレクト先の 1 本、1 節)。上の制限(非公開アドレスの拒否と許可、リダイレクトを追わない、資格情報を送らない、本文の上限)は対象ホストと同じに適用する。ただし、その別ホストが非公開アドレスだけでも `refused` にはせず(対象ホストの記録は通常どおり)、メタデータを読めなかったものとして扱う。そのリダイレクトは `redirect_to` に記録しない
 
-標準では上のとおり拒否する。呼び出し側が明示したときだけ、`blocked` に入るアドレスへも接続する(自前の LAN 内サーバーやテスト用)。Go は `Prober.AllowPrivate`(すべての probe)か `Options.AllowPrivate`(その `Probe` 1 回だけ。その接続は使い回さない)、PHP は `CurlTransport` のコンストラクタ第 3 引数 `allowPrivate`。許可しても記録は通常どおり行い、`non_public` は立てない。CLI はフラグ `-allow-private` を付けたときだけ許可する。
+標準では上のとおり拒否する。呼び出し側が明示したときだけ、`blocked` に入るアドレスへも接続する(自前の LAN 内サーバーやテスト用)。Go は `Prober.AllowPrivate`(すべての probe)か `Options.AllowPrivate`(その `Probe` 1 回だけ)。非公開アドレスへの接続はどちらでも使い回さない(許可を切った後に、許可中に作った接続が再利用されないため)、PHP は `CurlTransport` のコンストラクタ第 3 引数 `allowPrivate`。許可しても記録は通常どおり行い、`non_public` は立てない。CLI はフラグ `-allow-private` を付けたときだけ許可する。
 
 ## 3. 応答の読み方
 
@@ -91,7 +91,7 @@ Resolve の入力はこの正規化を通る(Go: `NormalizeHost`、PHP: `Host::n
 
 - **Content-Type** はメディアタイプ部分(`;` より前)だけで判断する。パラメータが壊れていても型が読めればよい(NodeInfo の引用符なし `profile=http://…#`。Akkoma・Mobilizon・Funkwhale)
 - **Mitra の text/plain 401**: `mastodon_htl` に限り、401 で Content-Type が `text/plain`、本文が JSON として正しく Mastodon の `{"error": "<空でない文字列>"}` 形なら `yes` にする。他の型(`text/html` など)や他の状態コードでは認めない。`text/html` で本文が空の 401(snac)は区別できないので `unknown`(blocked)のまま
-- **3xx の `redirect_to`**: `Location` が http か https の絶対 URL で、そのホスト(小文字。スキームの既定ポート `:443` / `:80` は落とす)が対象ホストと違えば、追わずに `redirect_to` として記録する。記録するのは一回の probe で最初に見たものだけ。同じホスト内のリダイレクト(`/` → `/about`)と相対 URL は記録しない。判定は `no` のまま。アプリが利用者に確認して、改めてそのホストを `Resolve` する(apex → www、API だけサブドメインへ送る GoToSocial・Akkoma)
+- **3xx の `redirect_to`**: `Location` が http か https の絶対 URL で、そのホスト(1 節の正規形。スキームの既定ポート `:443` / `:80` は落とす)が対象ホストと違えば、追わずに `redirect_to` として記録する。記録するのは一回の probe で最初に見たものだけ。同じホスト内のリダイレクト(`/` → `/about`)と相対 URL は記録しない。判定は `no` のまま。アプリが利用者に確認して、改めてそのホストを `Resolve` する(apex → www、API だけサブドメインへ送る GoToSocial・Akkoma)
 
 ## 4. probe
 

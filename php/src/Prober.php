@@ -39,7 +39,7 @@ final class Prober
         ?callable $now = null,
     ) {
         $this->clock = \Closure::fromCallable($now ?? fn () => new \DateTimeImmutable());
-        $this->now = Time::now();
+        $this->now = Time::utc(($this->clock)());
     }
 
     /**
@@ -940,10 +940,14 @@ final class Prober
         if ($u === false || !isset($u['host']) || ($scheme !== 'https' && $scheme !== 'http')) {
             return;
         }
-        $h = strtolower($u['host']);
         $port = $u['port'] ?? null;
-        if ($port !== null && !(($scheme === 'https' && $port === 443) || ($scheme === 'http' && $port === 80))) {
-            $h .= ':' . $port;
+        if (($scheme === 'https' && $port === 443) || ($scheme === 'http' && $port === 80)) {
+            $port = null;
+        }
+        try {
+            $h = Host::canonical($u['host'], $port === null ? '' : (string) $port);
+        } catch (\InvalidArgumentException) {
+            return;
         }
         if ($h !== $this->host) {
             $this->redirectTo = $h;
