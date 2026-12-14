@@ -21,11 +21,11 @@ import (
 	"strings"
 	"time"
 
-	"gitlab.com/okin-jp-group/fediprobe"
+	"github.com/okinjp/fediprobe"
 )
 
 // UserAgent is the default User-Agent of every request.
-const UserAgent = "fediprobe-survey/0.1 (+https://gitlab.com/okin-jp-group/fediprobe)"
+const UserAgent = "fediprobe-survey/0.1 (+https://github.com/okinjp/fediprobe)"
 
 // Config is one run.
 type Config struct {

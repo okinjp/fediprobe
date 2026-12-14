@@ -1,3 +1,3 @@
-module gitlab.com/okin-jp-group/fediprobe
+module github.com/okinjp/fediprobe
 
 go 1.26

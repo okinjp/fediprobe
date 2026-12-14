@@ -8,7 +8,7 @@ Fediverse サーバーが話す API(Misskey / Mastodon)とログイン方式(MiA
 
 | 実装 | 場所 | テスト |
 |---|---|---|
-| Go 1.26 以上 | リポジトリ直下(`gitlab.com/okin-jp-group/fediprobe`)、CLI は `cmd/fediprobe` | `go test ./...` |
+| Go 1.26 以上 | リポジトリ直下(`github.com/okinjp/fediprobe`)、CLI は `cmd/fediprobe` | `go test ./...` |
 | PHP 8.2 以上(ext-curl) | `php/`(`Fediprobe\` 名前空間) | `php php/tests/run.php`(実 HTTP も php -S で確認) |
 
 まとめて確かめるときは `./scripts/check.sh`(gofmt、vet、テスト、govulncheck、PHP があれば PHP のテストも)。
@@ -48,7 +48,7 @@ import (
 	"log"
 	"time"
 
-	"gitlab.com/okin-jp-group/fediprobe"
+	"github.com/okinjp/fediprobe"
 )
 
 func main() {
@@ -103,7 +103,7 @@ if ($s->oauth !== null) {
 
 PHP の `FileStore` は Go と同じ JSON 形式(schema 1)で、ファイルロックをかけて読み書きする。`Store`(Go: Get / Put、PHP: get / put / list)を実装すれば DB に置ける。共有キャッシュの外部サービスにする場合も、このモジュールに HTTP を被せて共有の `Store` を持たせるだけでよい。
 
-CLI(`go run ./cmd/fediprobe` か `go install gitlab.com/okin-jp-group/fediprobe/cmd/fediprobe@latest`):
+CLI(`go run ./cmd/fediprobe` か `go install github.com/okinjp/fediprobe/cmd/fediprobe@latest`):
 
 ```sh
 fediprobe mi.okin-jp.net                     # 毎回 probe(NodeInfo も読む)
@@ -167,7 +167,7 @@ go run ./cmd/fediprobe-discover -names yojo-art,letter -also-mastodon  # 名前�
 | `-names` | 空(未知の名前すべて) | カンマ区切りの実装名。これだけを候補にする(known.json に入っていても対象) |
 | `-also-mastodon` | 無効 | Misskey でサインインが見つかったホストの Mastodon 側も probe し、secondary に記録する |
 
-配慮はコアと同じ: リクエストは 1 本ずつ、ソースへの問い合わせも probe も合わせて 1 秒に 1 本まで、UA は `fediprobe-survey/0.1 (+https://gitlab.com/okin-jp-group/fediprobe)`、非公開アドレスは拒否、リダイレクトは追わない、probe は 429・5xx で打ち切る(コアの `Prober` のまま。Mastodon のアプリ登録先は probe しない)。FediDB がエラー(429・5xx・パラメータの拒否など)を返したら、その回はそれ以上 FediDB に問い合わせない。接続するのはソースが返したホストと URL だけ(FediDB の `details_url`・`links.next` は FediDB と同じホストのときだけ使う)。
+配慮はコアと同じ: リクエストは 1 本ずつ、ソースへの問い合わせも probe も合わせて 1 秒に 1 本まで、UA は `fediprobe-survey/0.1 (+https://github.com/okinjp/fediprobe)`、非公開アドレスは拒否、リダイレクトは追わない、probe は 429・5xx で打ち切る(コアの `Prober` のまま。Mastodon のアプリ登録先は probe しない)。FediDB がエラー(429・5xx・パラメータの拒否など)を返したら、その回はそれ以上 FediDB に問い合わせない。接続するのはソースが返したホストと URL だけ(FediDB の `details_url`・`links.next` は FediDB と同じホストのときだけ使う)。
 
 ### CI での定期実行
 

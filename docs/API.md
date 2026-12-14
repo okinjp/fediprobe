@@ -16,7 +16,7 @@ fediprobe が答えるのは「このホストに、どの API で、どの方�
 
 トークンなしで、何も作らないリクエストだけで分かる範囲に限る。Mastodon の `POST /api/v1/apps` は probe しない(登録すると相手にアプリが作られる。初回ログインの登録がその確認になる)。求める scope が通るか、ログインが成功するか、ログイン後の API の有無・レート制限は提供しない。早期終了のため、ログイン方式の一覧は網羅ではない(MiAuth が見つかれば Misskey の OAuth2 は調べない)。
 
-## 2. Go(`gitlab.com/okin-jp-group/fediprobe`)
+## 2. Go(`github.com/okinjp/fediprobe`)
 
 ### 結果の型
 
@@ -266,7 +266,7 @@ fediprobe -cache servers.json -stats               # 実装名 × API ごとの�
 | `-stats` | `-cache` と併用。記録を実装名 × API で数える |
 | `-timeout d` | 1 リクエストのタイムアウト(既定 `10s`) |
 
-非公開アドレスのホストは `{"input": "…", "error": "non_public"}` を出して続け、終了コード 1。その他のエラーはその場で終了コード 1。User-Agent は `fediprobe/0.2 (+https://gitlab.com/okin-jp-group/fediprobe)`。
+非公開アドレスのホストは `{"input": "…", "error": "non_public"}` を出して続け、終了コード 1。その他のエラーはその場で終了コード 1。User-Agent は `fediprobe/0.2 (+https://github.com/okinjp/fediprobe)`。
 
 ## 5. 安定性
 

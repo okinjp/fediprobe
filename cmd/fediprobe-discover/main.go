@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"gitlab.com/okin-jp-group/fediprobe/internal/discover"
+	"github.com/okinjp/fediprobe/internal/discover"
 )
 
 func main() {

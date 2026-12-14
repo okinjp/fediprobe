@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"gitlab.com/okin-jp-group/fediprobe"
+	"github.com/okinjp/fediprobe"
 )
 
 // The draft is a spec/vectors file (spec/SPEC.md section 10) written from

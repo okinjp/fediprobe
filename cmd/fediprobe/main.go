@@ -22,10 +22,10 @@ import (
 	"sort"
 	"time"
 
-	"gitlab.com/okin-jp-group/fediprobe"
+	"github.com/okinjp/fediprobe"
 )
 
-const userAgent = "fediprobe/0.2 (+https://gitlab.com/okin-jp-group/fediprobe)"
+const userAgent = "fediprobe/0.2 (+https://github.com/okinjp/fediprobe)"
 
 func main() {
 	cache := flag.String("cache", "", "JSON file to keep the results in (store schema 1)")
