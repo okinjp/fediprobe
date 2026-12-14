@@ -182,3 +182,9 @@ go run ./cmd/fediprobe-discover -names yojo-art,letter -also-mastodon  # 名前�
 | mi.okin-jp.net | cheripia 1.14.0 | misskey | — | miauth | — | — |
 | si.okin-jp.net | kmyblue 4.7.7+kmyblue.25.8-lts | mastodon | metadata | mastodon-oauth | メタデータ(実測時は scope を 32 件で打ち切っていた。今は 128 件まで取る) | あり |
 | ien.okin-jp.net | friendica 2026.08-rc-1610 | mastodon | v2(`/api/v2/instance` は `2.8.0 (compatible; Friendica 2026.08-rc)`) | mastodon-oauth | 慣例(メタデータは `no`) | なし |
+
+開発者向けの約束は [AGENTS.md](AGENTS.md) にあります。
+
+## ライセンス
+
+[MIT](LICENSE)
