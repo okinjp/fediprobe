@@ -118,7 +118,7 @@ fediprobe -cache servers.json -stats         # 実装名 × API ごとのホス�
 
 まだ確かめていない Fediverse 実装を見つけるためのフィードバックループ。コアの外にあり(`cmd/fediprobe-discover`、`internal/discover`)、ライブラリ `fediprobe` からは使わない。Go のみ。
 
-1. 実装名を集める: FediDB(`api.fedidb.org/v1/software`)と、Misskey サーバーの `POST /api/federation/instances`(既定 mi.okin-jp.net、認証なし、100 件ずつ全ページ)
+1. 実装名を集める: FediDB(`api.fedidb.org/v1/software`)と、Misskey サーバーの `POST /api/federation/instances`(`-misskey` で指定、認証なし、100 件ずつ全ページ)
 2. [discover/known.json](discover/known.json)(spec/vectors・SURVEY・探索コマンドで扱った実装)と照合する。名前と別名(`aliases`)のどちらも既知として扱う。比較は小文字・英数字だけ(`Iceshrimp.NET` = `iceshrimp-net`)。確認済みの名前の再確認は下記
 3. 未知の実装ごとに、FediDB と Misskey の両方から代表ホストを最大 3 台選ぶ(別の登録可能ドメイン、応答停止・停止中・ブロックでない、30 日以内に通信があるもの、新しい順)。ホストの多い実装から順に、全体で 30 ホストまで、コアの `Prober` で NodeInfo 込みで probe する
 4. `-out`(既定 `discover-out/`)に書く:
@@ -156,7 +156,7 @@ go run ./cmd/fediprobe-discover -names yojo-art,letter -also-mastodon  # 名前�
 | `-known` | `discover/known.json` | 既知の実装名 |
 | `-recheck` | `4320h`(180 日) | `checked` の名前を再び候補にするまでの期間(0 で再確認しない) |
 | `-fedidb` | `https://api.fedidb.org` | FediDB の API。空で使わない |
-| `-misskey` | `https://mi.okin-jp.net` | federation/instances を読む Misskey 系サーバー。空で使わない |
+| `-misskey` | 空 | federation/instances を読む Misskey 系サーバー。空で使わない |
 | `-misskey-pages` | `0`(全部) | 読むページ数の上限(1 ページ 100 件) |
 | `-max-hosts` | `30` | probe するホストの総数 |
 | `-per-name` | `3` | 1 実装あたりのホスト数 |

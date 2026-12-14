@@ -30,7 +30,7 @@ const UserAgent = "fediprobe-survey/0.1 (+https://github.com/okinjp/fediprobe)"
 // Config is one run.
 type Config struct {
 	FediDB       string   // FediDB API base (https://api.fedidb.org); "" skips FediDB
-	Misskey      string   // Misskey server base (https://mi.okin-jp.net); "" skips it
+	Misskey      string   // Misskey server base; "" skips it
 	MisskeyPages int      // pages of 100 instances at most; 0 reads all
 	Known        []string // software names not probed (names and aliases)
 	Recheck      []string // names probed again because their check is old (report only)

@@ -26,7 +26,7 @@ func main() {
 	known := flag.String("known", "discover/known.json", "known software names")
 	recheck := flag.Duration("recheck", 180*24*time.Hour, "a checked (no vector) known name is a candidate again this long after its checked_at (0: never)")
 	fedidb := flag.String("fedidb", "https://api.fedidb.org", "FediDB API base; empty to skip")
-	misskey := flag.String("misskey", "https://mi.okin-jp.net", "Misskey server whose /api/federation/instances is read; empty to skip")
+	misskey := flag.String("misskey", "", "Misskey server whose /api/federation/instances is read; empty to skip")
 	misskeyPages := flag.Int("misskey-pages", 0, "pages of 100 instances to read at most (0: all)")
 	maxHosts := flag.Int("max-hosts", 30, "hosts to probe in total at most")
 	perName := flag.Int("per-name", 3, "hosts to probe per unknown name at most (different registrable domains)")

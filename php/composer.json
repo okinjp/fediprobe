@@ -1,5 +1,5 @@
 {
-    "name": "okin-jp/fediprobe",
+    "name": "okinjp/fediprobe",
     "description": "Find which API (Misskey / Mastodon) and sign-in method (MiAuth / OAuth, PKCE) a Fediverse server offers by probing features, not software names.",
     "type": "library",
     "require": {
