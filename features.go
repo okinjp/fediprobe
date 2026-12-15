@@ -130,6 +130,12 @@ func instanceReactionSources(m map[string]any, prefix string) []string {
 		if _, ok := c["emoji_reactions"].(map[string]any); ok {
 			out = append(out, prefix+":configuration_emoji_reactions")
 		}
+		// Glitch-style: configuration.reactions.max_reactions > 0.
+		if r, ok := c["reactions"].(map[string]any); ok {
+			if n, ok := r["max_reactions"].(float64); ok && n > 0 {
+				out = append(out, prefix+":configuration_reactions")
+			}
+		}
 	}
 	return out
 }

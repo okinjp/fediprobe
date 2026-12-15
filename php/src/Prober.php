@@ -632,8 +632,14 @@ final class Prober
                 }
             }
         }
-        if (Json::arr(Json::arr($m['configuration'] ?? null)['emoji_reactions'] ?? null) !== null) {
+        $configuration = Json::arr($m['configuration'] ?? null);
+        if (Json::arr($configuration['emoji_reactions'] ?? null) !== null) {
             $out[] = "$prefix:configuration_emoji_reactions";
+        }
+        // Glitch-style: configuration.reactions.max_reactions > 0.
+        $maxReactions = Json::arr($configuration['reactions'] ?? null)['max_reactions'] ?? null;
+        if ((is_int($maxReactions) || is_float($maxReactions)) && $maxReactions > 0) {
+            $out[] = "$prefix:configuration_reactions";
         }
         return $out;
     }
