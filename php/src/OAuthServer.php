@@ -25,13 +25,19 @@ final class OAuthServer
         public bool $pkceS256 = false,
         /** an endpoint is on a host other than the probed one */
         public bool $external = false,
+        /**
+         * the token revocation endpoint the metadata declared; empty when
+         * it declared none, and for the convention and link sources. No
+         * conventional path is filled in here.
+         */
+        public string $revocationEndpoint = '',
     ) {
     }
 
     /** Whether an endpoint is on a host other than $host (canonical). */
     public function isExternal(string $host): bool
     {
-        foreach ([$this->authorizationEndpoint, $this->tokenEndpoint, $this->registrationEndpoint] as $e) {
+        foreach ([$this->authorizationEndpoint, $this->tokenEndpoint, $this->revocationEndpoint, $this->registrationEndpoint] as $e) {
             $h = self::httpsHost($e);
             if ($h !== null && $h !== $host) {
                 return true;
@@ -64,6 +70,9 @@ final class OAuthServer
     public function toArray(): array
     {
         $a = ['source' => $this->source, 'authorization_endpoint' => $this->authorizationEndpoint, 'token_endpoint' => $this->tokenEndpoint];
+        if ($this->revocationEndpoint !== '') {
+            $a['revocation_endpoint'] = $this->revocationEndpoint;
+        }
         if ($this->registrationEndpoint !== '') {
             $a['registration_endpoint'] = $this->registrationEndpoint;
         }
@@ -91,6 +100,7 @@ final class OAuthServer
             Json::strs($a['scopes'] ?? null),
             ($a['pkce_s256'] ?? false) === true,
             ($a['external'] ?? false) === true,
+            Json::str($a['revocation_endpoint'] ?? null),
         );
     }
 }

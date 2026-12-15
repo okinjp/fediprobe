@@ -25,12 +25,14 @@ Fediverse サーバーが話す API(Misskey / Mastodon)とログイン方式(MiA
 | Misskey API、MiAuth なし | 上 + `/.well-known/oauth-authorization-server` の 3 本 |
 | Misskey API、サインイン方式なし | 上 + `GET /api/v1/timelines/home` の 4 本。答えれば Mastodon で判定(メタデータが無ければ + `GET /api/v2/instance`) |
 | Mastodon API | Misskey timeline(404)、`GET /api/v1/timelines/home`、OAuth メタデータの 3 本。メタデータが無ければ + `GET /api/v2/instance` |
-| IndieAuth / どちらでもない | timeline 2 本 + ホームページ `GET /`(先頭 64 KiB。IndieAuth メタデータがあれば + 1 本。別ホストのメタデータも同じ制限で 1 回だけ取る) |
+| IndieAuth / どちらでもない | timeline 2 本 + ホームページ `GET /`(先頭 64 KiB。IndieAuth メタデータがあれば + 1 本。別ホストのメタデータも同じ制限で 1 回だけ取る)。`NoIndieAuth` を付けたときは timeline 2 本だけ |
 
 - Mastodon のアプリ登録(`POST /api/v1/apps`)は probe しない。最初のログイン時の登録がその確認になる。Misskey でサインイン方式が分かったサーバーには、既定では Mastodon のパスを投げない(`AlsoMastodon` を付けたときだけ、Mastodon 側も調べて `secondary` に記録する。Seiran・Firefish など両 API を話す実装向け)
 - NodeInfo は求められたときだけ最後に読む。Resolver では文書を 1 日(`Cache-Control: max-age` が長ければ最長 7 日)、`/.well-known/nodeinfo` を max-age(既定・上限 7 日)のあいだ再利用し、ETag / Last-Modified があれば条件付きで取る。失敗したら 1 時間は取り直さない
 - 機能(絵文字・検索・絵文字リアクションの宣言)は求められたときだけ基本 2 本(宣言がまだ見つかっていない Mastodon 系だけ 1 本足す)。結果は次の再 probe まで再利用する(絵文字・検索が `unknown` のときは 1 時間で問い合わせ直す。宣言なしの `unknown` はそのまま保持する)
 - 認可・トークンのエンドポイントは https なら別ホストでも採用し(独自ドメインの Micro.blog、別ホストの認可基盤)、そのときは `oauth.external: true` を付ける
+- トークンの失効先は、メタデータが `revocation_endpoint` を宣言したときだけ `oauth.revocation_endpoint` に記録する。宣言が無いときに慣例のパスは補わない。失効を試したいアプリは、空のときに自分で組み立てる
+- IndieAuth の結果を使わないアプリは `NoIndieAuth` を付ける。どちらの API も答えないホストへのホームページ確認を送らなくなる
 - 429・5xx・接続エラーでその場で打ち切る(`undetermined`)
 - `Resolver` が結果をホスト単位で再利用する(`DefaultPolicy`: 方式が決まった 7 日、未対応 1 日、判定保留 1 時間)。記録どおりの方式でログインが失敗したら `Invalidate` で報告し、次の `Resolve` で probe し直す。同じホストへの同時の問い合わせは 1 回の probe にまとめる(Go)
 - ループバック・プライベート・リンクローカル宛てには接続しない(`non_public`、記録もしない。LAN 内のサーバーは明示したときだけ許可)。リダイレクトは追わず、別ホストへの `Location` は `redirect_to` に記録する。SPA の 200 HTML や WAF の 403 HTML を誤認しないよう JSON の形まで確かめる
@@ -73,6 +75,7 @@ func main() {
 	// acct 入力でアカウントのドメインとサーバーが違うかもしれないなら(任意):
 	//   host, err := p.LookupAccountHost(ctx, in.Username, in.Host) // WebFinger。分からなければ in.Host のまま
 	// Misskey 系でも Mastodon 側が要るなら: r.AlsoMastodon = true(使う前に)→ s.Secondary
+	// IndieAuth を使わないなら: r.NoIndieAuth = true(使う前に)
 	// ログインが記録と食い違ったら: r.Invalidate(ctx, in.Host, "token endpoint 404")
 	// 機能も要るなら: s, err = r.Features(ctx, in.Host) → s.Features.CustomEmoji, s.Features.Search
 }
@@ -112,7 +115,7 @@ fediprobe -features si.okin-jp.net           # カスタム絵文字・検索・
 fediprobe -cache servers.json -stats         # 実装名 × API ごとのホスト数
 ```
 
-フラグは他に `-invalidate 理由`(`-cache` と併用)、`-also-mastodon`、`-allow-private`、`-timeout`。詳しくは [docs/API.md](docs/API.md)。
+フラグは他に `-invalidate 理由`(`-cache` と併用)、`-also-mastodon`、`-no-indieauth`、`-allow-private`、`-timeout`。詳しくは [docs/API.md](docs/API.md)。
 
 ## 探索コマンド(fediprobe-discover)
 

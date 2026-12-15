@@ -46,13 +46,15 @@ final class Prober
      * Probes $host (already normalized, Host::normalize) and decides API and
      * sign-in; NodeInfo is read last when $nodeInfo. $alsoMastodon: once a
      * Misskey host's sign-in is found, also probe its Mastodon API and record
-     * it as the secondary (spec section 5).
+     * it as the secondary (spec section 5). $noIndieAuth skips the IndieAuth
+     * home page check of a host answering neither API; the probes then have
+     * no indieauth entry.
      *
      * @throws NonPublic the host has no address that may be contacted
      */
-    public function probe(string $host, bool $nodeInfo = false, bool $alsoMastodon = false): Server
+    public function probe(string $host, bool $nodeInfo = false, bool $alsoMastodon = false, bool $noIndieAuth = false): Server
     {
-        return $this->probeRecord($host, null, $nodeInfo, new Policy(), Time::utc(($this->clock)()), $alsoMastodon)->server;
+        return $this->probeRecord($host, null, $nodeInfo, new Policy(), Time::utc(($this->clock)()), $alsoMastodon, $noIndieAuth)->server;
     }
 
     /**
@@ -217,7 +219,7 @@ final class Prober
      * the next record from $prev. Resolver's part.
      * @throws NonPublic
      */
-    public function probeRecord(string $host, ?Record $prev, bool $withNI, Policy $pol, \DateTimeImmutable $now, bool $alsoMastodon = false): Record
+    public function probeRecord(string $host, ?Record $prev, bool $withNI, Policy $pol, \DateTimeImmutable $now, bool $alsoMastodon = false, bool $noIndieAuth = false): Record
     {
         $this->begin($host, $now);
         $s = new Server($host);
@@ -238,7 +240,7 @@ final class Prober
             }
         } elseif ($this->step($s, Server::PROBE_MASTODON_HTL, fn () => $this->mastodonHTL()) === Server::YES) {
             $this->mastodonRest($s, $meta, $v2);
-        } else {
+        } elseif (!$noIndieAuth) {
             $this->step($s, Server::PROBE_INDIEAUTH, function () use (&$ia): string {
                 [$v, $ia] = $this->indieAuth();
                 return $v;
@@ -459,6 +461,7 @@ final class Prober
     private static function metaServer(string $host, array $m, bool $mastodon): OAuthServer
     {
         $o = new OAuthServer(OAuthServer::SOURCE_METADATA, $m['auth'], $m['token'], '', $m['scopes'], $m['pkce']);
+        $o->revocationEndpoint = $m['revoke'];
         if ($mastodon) {
             $o->registrationEndpoint = $m['apps'] !== '' ? $m['apps'] : "https://$host/api/v1/apps";
         }
@@ -555,12 +558,19 @@ final class Prober
         }
         $v = Json::arr($r['v']);
         $m = ['auth' => Json::str($v['authorization_endpoint'] ?? null), 'token' => Json::str($v['token_endpoint'] ?? null),
+            'revoke' => Json::str($v['revocation_endpoint'] ?? null),
             'apps' => Json::str($v['app_registration_endpoint'] ?? null), 'scopes' => [], 'pkce' => false, 'mastodonScopes' => true];
         if ($r['st'] !== 200 || $v === null || $m['auth'] === '' || $m['token'] === '') {
             return [Server::NO, null];
         }
         if (!self::isHTTPS($m['auth']) || !self::isHTTPS($m['token'])) {
             return [Server::NO, null];
+        }
+        // The revocation endpoint is optional. One that is not an https
+        // URL is dropped and the metadata is used without it, as with the
+        // app registration endpoint below.
+        if (!self::isHTTPS($m['revoke'])) {
+            $m['revoke'] = '';
         }
         if (!self::isHTTPS($m['apps'])) {
             $m['apps'] = '';
@@ -768,9 +778,14 @@ final class Prober
         if ($r['st'] !== 200 || !self::isHTTPS($a) || !self::isHTTPS($t)) {
             return [Server::NO, null, false]; // also endpoints that are missing or not https
         }
-        return [Server::YES, new OAuthServer(OAuthServer::SOURCE_METADATA, $a, $t, '',
+        $revoke = Json::str($v['revocation_endpoint'] ?? null);
+        $o = new OAuthServer(OAuthServer::SOURCE_METADATA, $a, $t, '',
             Json::strs($v['scopes_supported'] ?? null, Json::SCOPES_LIMIT),
-            in_array('S256', Json::strs($v['code_challenge_methods_supported'] ?? null), true)), false];
+            in_array('S256', Json::strs($v['code_challenge_methods_supported'] ?? null), true));
+        if (self::isHTTPS($revoke)) {
+            $o->revocationEndpoint = $revoke;
+        }
+        return [Server::YES, $o, false];
     }
 
     /** Resolves $href against https://host/. */

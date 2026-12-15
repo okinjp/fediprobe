@@ -1,0 +1,56 @@
+{
+  "default": {
+    "body": "<!DOCTYPE html><html></html>",
+    "content_type": "text/html; charset=utf-8",
+    "status": 404
+  },
+  "description": "IndieAuth: メタデータの revocation_endpoint が別ホスト。記録して external: true を付ける",
+  "expect": {
+    "api": "",
+    "auth": "indieauth",
+    "mastodon_stage": "",
+    "oauth": {
+      "authorization_endpoint": "https://{host}/indieauth/auth",
+      "external": true,
+      "pkce_s256": true,
+      "revocation_endpoint": "https://auth.example.net/indieauth/revoke",
+      "scopes": [
+        "profile",
+        "create"
+      ],
+      "source": "metadata",
+      "token_endpoint": "https://{host}/indieauth/token"
+    },
+    "oauth_metadata": false,
+    "pkce_s256": true,
+    "probes": {
+      "indieauth": "yes",
+      "mastodon_htl": "no",
+      "misskey_htl": "no"
+    },
+    "reason": "",
+    "redirect_to": "",
+    "requests": [
+      "POST /api/notes/timeline",
+      "GET /api/v1/timelines/home",
+      "GET /",
+      "GET /indieauth/metadata"
+    ],
+    "software": "",
+    "undetermined": false,
+    "version": ""
+  },
+  "name": "indieauth-metadata-revocation",
+  "responses": {
+    "GET /": {
+      "body": "<!DOCTYPE html><html><head><title>blog</title><link rel=\"indieauth-metadata\" href=\"/indieauth/metadata\"></head><body></body></html>",
+      "content_type": "text/html; charset=utf-8",
+      "status": 200
+    },
+    "GET /indieauth/metadata": {
+      "body": "{\"issuer\":\"https://{host}/\",\"authorization_endpoint\":\"https://{host}/indieauth/auth\",\"token_endpoint\":\"https://{host}/indieauth/token\",\"revocation_endpoint\":\"https://auth.example.net/indieauth/revoke\",\"code_challenge_methods_supported\":[\"S256\"],\"scopes_supported\":[\"profile\",\"create\"]}",
+      "content_type": "application/json; charset=utf-8",
+      "status": 200
+    }
+  }
+}

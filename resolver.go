@@ -48,6 +48,12 @@ type Resolver struct {
 	// side again (Policy.SecondaryDue). Set it before use. Off, records are
 	// returned as they are, with or without a Secondary.
 	AlsoMastodon bool
+	// NoIndieAuth skips the IndieAuth home page check of a host answering
+	// neither API (Options.NoIndieAuth). Set it before use. Records are
+	// returned as they are: one probed with the check may still carry an
+	// IndieAuth sign-in, and one probed without it may call an IndieAuth
+	// host unsupported until it is due or invalidated.
+	NoIndieAuth bool
 
 	mu       sync.Mutex
 	inflight map[string]*flight
@@ -198,7 +204,7 @@ func (r *Resolver) resolve(ctx context.Context, host string) (Server, error) {
 		}
 		rec, withNI = &next, false // the software changed: probe again
 	}
-	next, err := p.probe(ctx, host, rec, withNI, r.AlsoMastodon, r.Policy)
+	next, err := p.probe(ctx, host, rec, withNI, r.AlsoMastodon, r.NoIndieAuth, r.Policy)
 	if err != nil {
 		return Server{}, err
 	}

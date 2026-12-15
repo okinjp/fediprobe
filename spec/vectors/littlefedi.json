@@ -57,6 +57,7 @@
       "source": "metadata",
       "authorization_endpoint": "https://{host}/oauth/authorize",
       "token_endpoint": "https://{host}/oauth/token",
+      "revocation_endpoint": "https://{host}/oauth/revoke",
       "registration_endpoint": "https://{host}/api/v1/apps",
       "scopes": [
         "admin:read",

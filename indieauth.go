@@ -113,6 +113,7 @@ func (r *probeRun) indieAuthMeta(m string) (string, *OAuthServer, bool) {
 	var raw struct {
 		Auth    any `json:"authorization_endpoint"`
 		Token   any `json:"token_endpoint"`
+		Revoke  any `json:"revocation_endpoint"`
 		Methods any `json:"code_challenge_methods_supported"`
 		Scopes  any `json:"scopes_supported"`
 	}
@@ -120,6 +121,9 @@ func (r *probeRun) indieAuthMeta(m string) (string, *OAuthServer, bool) {
 		return No, nil, false // also endpoints that are missing or not https
 	}
 	o := &OAuthServer{Source: SourceMetadata, AuthorizationEndpoint: str(raw.Auth), TokenEndpoint: str(raw.Token), Scopes: strs(raw.Scopes, scopesLimit)}
+	if isHTTPS(str(raw.Revoke)) {
+		o.RevocationEndpoint = str(raw.Revoke)
+	}
 	for _, x := range strs(raw.Methods, 0) {
 		if x == "S256" {
 			o.PKCES256 = true

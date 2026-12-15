@@ -29,6 +29,14 @@ final class Resolver
          * Off, records are returned as they are.
          */
         private readonly bool $alsoMastodon = false,
+        /**
+         * skip the IndieAuth home page check of a host answering neither
+         * API (Prober::probe's $noIndieAuth). Records are returned as they
+         * are: one probed with the check may still carry an IndieAuth
+         * sign-in, and one probed without it may call an IndieAuth host
+         * unsupported until it is due or invalidated.
+         */
+        private readonly bool $noIndieAuth = false,
     ) {
         $this->now = \Closure::fromCallable($now ?? fn () => new \DateTimeImmutable());
     }
@@ -119,7 +127,7 @@ final class Resolver
             }
             [$rec, $withNI] = [$next, false]; // the software changed: probe again
         }
-        $next = $this->prober->probeRecord($host, $rec, $withNI, $this->policy, $now, $this->alsoMastodon);
+        $next = $this->prober->probeRecord($host, $rec, $withNI, $this->policy, $now, $this->alsoMastodon, $this->noIndieAuth);
         $this->store->put($next);
         return $next->server;
     }

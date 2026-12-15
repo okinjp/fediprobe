@@ -47,6 +47,7 @@
         "source": "metadata",
         "authorization_endpoint": "https://mastodon.example/oauth/authorize",
         "token_endpoint": "https://mastodon.example/oauth/token",
+        "revocation_endpoint": "https://mastodon.example/oauth/revoke",
         "registration_endpoint": "https://mastodon.example/api/v1/apps",
         "scopes": [
           "read",

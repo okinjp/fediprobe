@@ -1,0 +1,39 @@
+{
+  "default": {
+    "body": "<!DOCTYPE html><html></html>",
+    "content_type": "text/html; charset=utf-8",
+    "status": 404
+  },
+  "description": "no_indieauth: どちらの API も答えなくてもホームページを取りに行かない。IndieAuth の宣言があっても未対応として返し、probes に indieauth は出ない",
+  "expect": {
+    "api": "",
+    "auth": "",
+    "mastodon_stage": "",
+    "oauth_metadata": false,
+    "pkce_s256": false,
+    "probes": {
+      "mastodon_htl": "no",
+      "misskey_htl": "no"
+    },
+    "reason": "",
+    "redirect_to": "",
+    "requests": [
+      "POST /api/notes/timeline",
+      "GET /api/v1/timelines/home"
+    ],
+    "software": "",
+    "undetermined": false,
+    "version": ""
+  },
+  "name": "no-indieauth",
+  "options": {
+    "no_indieauth": true
+  },
+  "responses": {
+    "GET /": {
+      "body": "<!DOCTYPE html><html><head><title>blog</title><link rel=\"indieauth-metadata\" href=\"/indieauth/metadata\"></head><body></body></html>",
+      "content_type": "text/html; charset=utf-8",
+      "status": 200
+    }
+  }
+}

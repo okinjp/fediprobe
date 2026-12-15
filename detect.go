@@ -155,19 +155,25 @@ type Secondary struct {
 // URLs; they may be on another host (an authorization server the host
 // delegates to), and then External is set.
 type OAuthServer struct {
-	Source                string   `json:"source"` // SourceMetadata | SourceConvention | SourceLink
-	AuthorizationEndpoint string   `json:"authorization_endpoint"`
-	TokenEndpoint         string   `json:"token_endpoint"`
-	RegistrationEndpoint  string   `json:"registration_endpoint,omitempty"` // Mastodon app registration
-	Scopes                []string `json:"scopes,omitempty"`                // scopes_supported
-	PKCES256              bool     `json:"pkce_s256"`
+	Source                string `json:"source"` // SourceMetadata | SourceConvention | SourceLink
+	AuthorizationEndpoint string `json:"authorization_endpoint"`
+	TokenEndpoint         string `json:"token_endpoint"`
+	// RevocationEndpoint is the token revocation endpoint the metadata
+	// declared. It is empty when the metadata did not declare one, and
+	// for the convention and link sources. No conventional path is
+	// filled in here: an app that revokes tokens derives one itself
+	// when this is empty.
+	RevocationEndpoint   string   `json:"revocation_endpoint,omitempty"`
+	RegistrationEndpoint string   `json:"registration_endpoint,omitempty"` // Mastodon app registration
+	Scopes               []string `json:"scopes,omitempty"`                // scopes_supported
+	PKCES256             bool     `json:"pkce_s256"`
 	// External: an endpoint is on a host other than the probed one.
 	External bool `json:"external,omitempty"`
 }
 
 // external reports whether an endpoint of o is on a host other than host.
 func (o *OAuthServer) external(host string) bool {
-	for _, e := range []string{o.AuthorizationEndpoint, o.TokenEndpoint, o.RegistrationEndpoint} {
+	for _, e := range []string{o.AuthorizationEndpoint, o.TokenEndpoint, o.RevocationEndpoint, o.RegistrationEndpoint} {
 		if h, ok := httpsHost(e); ok && h != host {
 			return true
 		}
@@ -197,6 +203,11 @@ type Options struct {
 	// Mastodon API and record it as Server.Secondary (spec section 5). Off,
 	// a Misskey host with a sign-in is not sent Mastodon paths.
 	AlsoMastodon bool
+	// NoIndieAuth skips the IndieAuth home page check that a host
+	// answering neither API would otherwise get (spec section 5). The
+	// probes then have no indieauth entry, and such a host is simply
+	// unsupported. Resolver.NoIndieAuth does the same for every Resolve.
+	NoIndieAuth bool
 }
 
 // Prober runs the probes. Use New; the zero value is not usable.
@@ -322,14 +333,15 @@ func NormalizeHost(in string) (string, error) {
 //	Mastodon API              timeline (404), timeline, OAuth metadata [, /api/v2/instance]
 //	IndieAuth / neither       timeline, timeline, home page [, IndieAuth metadata]
 //
-// NodeInfo is read last when opts.NodeInfo is set. A 429, a 5xx or a network
+// The home page check is skipped when opts.NoIndieAuth is set. NodeInfo is
+// read last when opts.NodeInfo is set. A 429, a 5xx or a network
 // error stops the whole probe there (Status undetermined). A host that
 // resolves to non-public addresses only is ErrNonPublic.
 func (p *Prober) Probe(ctx context.Context, host string, opts Options) (Server, error) {
 	if opts.AllowPrivate {
 		ctx = context.WithValue(ctx, allowKey{}, true)
 	}
-	rec, err := p.probe(ctx, host, nil, opts.NodeInfo, opts.AlsoMastodon, DefaultPolicy)
+	rec, err := p.probe(ctx, host, nil, opts.NodeInfo, opts.AlsoMastodon, opts.NoIndieAuth, DefaultPolicy)
 	return rec.Server, err
 }
 
@@ -343,8 +355,9 @@ func (p *Prober) now() time.Time {
 
 // probe runs the decision probes (and NodeInfo when withNI) and builds the
 // next record from prev (nil: none). alsoMastodon probes the Mastodon side
-// of a Misskey host with a sign-in (Server.Secondary).
-func (p *Prober) probe(ctx context.Context, host string, prev *Record, withNI, alsoMastodon bool, pol Policy) (Record, error) {
+// of a Misskey host with a sign-in (Server.Secondary). noIndieAuth skips
+// the IndieAuth home page check of a host answering neither API.
+func (p *Prober) probe(ctx context.Context, host string, prev *Record, withNI, alsoMastodon, noIndieAuth bool, pol Policy) (Record, error) {
 	r := p.newRun(ctx, host)
 	s := Server{Host: host, Probes: map[string]string{}, CheckedAt: r.now}
 	var meta *oauthMeta
@@ -367,7 +380,7 @@ func (p *Prober) probe(ctx context.Context, host string, prev *Record, withNI, a
 		}
 	} else if r.step(s.Probes, ProbeMastodonHTL, r.mastodonHTL) == Yes {
 		r.mastodonRest(s.Probes, &meta, &v2)
-	} else {
+	} else if !noIndieAuth {
 		r.step(s.Probes, ProbeIndieAuth, func() string {
 			v, o := r.indieAuth()
 			ia = o
@@ -830,16 +843,16 @@ func (r *probeRun) mastodonHTL() string {
 }
 
 type oauthMeta struct {
-	auth, token, apps string
-	scopes            []string
-	pkce              bool
+	auth, token, revoke, apps string
+	scopes                    []string
+	pkce                      bool
 	// mastodonScopes: scopes_supported lists "read" or "write" (the whole
 	// array, before scopesLimit), or no string at all.
 	mastodonScopes bool
 }
 
 func (m *oauthMeta) server(host string, mastodon bool) *OAuthServer {
-	o := &OAuthServer{Source: SourceMetadata, AuthorizationEndpoint: m.auth, TokenEndpoint: m.token, Scopes: m.scopes, PKCES256: m.pkce}
+	o := &OAuthServer{Source: SourceMetadata, AuthorizationEndpoint: m.auth, TokenEndpoint: m.token, RevocationEndpoint: m.revoke, Scopes: m.scopes, PKCES256: m.pkce}
 	if mastodon {
 		o.RegistrationEndpoint = m.apps
 		if o.RegistrationEndpoint == "" {
@@ -859,6 +872,7 @@ func (r *probeRun) oauthMeta() (string, *oauthMeta) {
 	var raw struct {
 		Auth    any `json:"authorization_endpoint"`
 		Token   any `json:"token_endpoint"`
+		Revoke  any `json:"revocation_endpoint"`
 		Methods any `json:"code_challenge_methods_supported"`
 		Scopes  any `json:"scopes_supported"`
 		Apps    any `json:"app_registration_endpoint"` // Mastodon's own field
@@ -866,12 +880,18 @@ func (r *probeRun) oauthMeta() (string, *oauthMeta) {
 	if res.st != http.StatusOK || json.Unmarshal(res.body, &raw) != nil {
 		return No, nil
 	}
-	m := &oauthMeta{auth: str(raw.Auth), token: str(raw.Token), apps: str(raw.Apps)}
+	m := &oauthMeta{auth: str(raw.Auth), token: str(raw.Token), revoke: str(raw.Revoke), apps: str(raw.Apps)}
 	if m.auth == "" || m.token == "" {
 		return No, nil
 	}
 	if !isHTTPS(m.auth) || !isHTTPS(m.token) {
 		return No, nil
+	}
+	// The revocation endpoint is optional. One that is not an https URL
+	// is dropped and the metadata is used without it, as with the app
+	// registration endpoint below.
+	if !isHTTPS(m.revoke) {
+		m.revoke = ""
 	}
 	if !isHTTPS(m.apps) {
 		m.apps = ""

@@ -151,6 +151,7 @@ function runVector(array $v, string $host, Prober $prober, callable $got, callab
     $now = Time::parse($v['now'] ?? VECTOR_NOW);
     $features = !empty($v['options']['features']);
     $also = !empty($v['options']['also_mastodon']);
+    $noIndie = !empty($v['options']['no_indieauth']);
     $store = null;
     $err = null;
     $s = null;
@@ -160,10 +161,10 @@ function runVector(array $v, string $host, Prober $prober, callable $got, callab
             $prev->server->host = $host;
             $store = new MemoryStore();
             $store->put($prev);
-            $r = new Resolver($prober, $store, new Policy(), fn () => $now, $also);
+            $r = new Resolver($prober, $store, new Policy(), fn () => $now, $also, $noIndie);
             $s = $features ? $r->features($host) : $r->resolve($host);
         } else {
-            $s = $prober->probe($host, !empty($v['options']['nodeinfo']), $also);
+            $s = $prober->probe($host, !empty($v['options']['nodeinfo']), $also, $noIndie);
             if ($features) {
                 $s = $prober->features($s);
             }

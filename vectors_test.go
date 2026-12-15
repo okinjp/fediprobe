@@ -42,6 +42,7 @@ type vector struct {
 		Features     bool `json:"features"`
 		AllowPrivate bool `json:"allow_private"`
 		AlsoMastodon bool `json:"also_mastodon"`
+		NoIndieAuth  bool `json:"no_indieauth"`
 	} `json:"options"`
 	PrivateAddress bool                   `json:"private_address"`
 	PrivateHosts   []string               `json:"private_hosts"`
@@ -214,13 +215,14 @@ func runVector(t *testing.T, v vector) {
 		r := NewResolver(p, st)
 		r.Now = p.Now
 		r.AlsoMastodon = v.Options.AlsoMastodon
+		r.NoIndieAuth = v.Options.NoIndieAuth
 		if v.Options.Features {
 			s, err = r.Features(ctx, host)
 		} else {
 			s, err = r.Resolve(ctx, host)
 		}
 	} else {
-		s, err = p.Probe(ctx, host, Options{NodeInfo: v.Options.NodeInfo, AlsoMastodon: v.Options.AlsoMastodon})
+		s, err = p.Probe(ctx, host, Options{NodeInfo: v.Options.NodeInfo, AlsoMastodon: v.Options.AlsoMastodon, NoIndieAuth: v.Options.NoIndieAuth})
 		if err == nil && v.Options.Features {
 			s, err = p.Features(ctx, s)
 		}

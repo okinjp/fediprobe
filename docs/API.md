@@ -56,6 +56,7 @@ type OAuthServer struct {
     Source                string   `json:"source"` // SourceMetadata | SourceConvention | SourceLink
     AuthorizationEndpoint string   `json:"authorization_endpoint"`
     TokenEndpoint         string   `json:"token_endpoint"`
+    RevocationEndpoint    string   `json:"revocation_endpoint,omitempty"`   // メタデータが宣言したトークン失効先
     RegistrationEndpoint  string   `json:"registration_endpoint,omitempty"` // Mastodon のアプリ登録先
     Scopes                []string `json:"scopes,omitempty"`                // scopes_supported(128 件まで)
     PKCES256              bool     `json:"pkce_s256"`
@@ -86,6 +87,8 @@ type Features struct {
 定数: probe の結果 `Yes` `No` `Unknown` `OtherHost`、`APIMisskey` `APIMastodon`、`AuthMiAuth` `AuthMisskeyOAuth2` `AuthMastodonOAuth` `AuthIndieAuth`、`StatusOK` `StatusUndetermined`、`ReasonBlocked` `ReasonRateLimited` `ReasonServerError` `ReasonNetwork`、`StageV1` `StageV2` `StageMetadata` `StageAPIVersions`、`SourceMetadata` `SourceConvention` `SourceLink`、probe 名 `ProbeMisskeyHTL` `ProbeMiAuth` `ProbeMastodonHTL` `ProbeOAuthMeta` `ProbeV2Instance` `ProbeIndieAuth` `ProbeNodeInfo`。
 
 エンドポイントは **https の絶対 URL だけ**入る(http のものは採用しない)。認可基盤が別ホストにある構成(独自ドメインの Micro.blog、indieauth.com への委任、Mastodon・Misskey のメタデータが別ホストを指す)も採用し、そのときは `External` が `true` になる(ホストは SPEC 1 節の正規化の後で比べる)。アプリは `External` を見て、クライアント情報やコードを別ホストへ送ることを利用者に示すか、許可するかを決める。別ホストへ fediprobe が送るのは、別ホストを指す IndieAuth メタデータ文書の 1 本だけ(対象ホストと同じ接続制限。SPEC 2・4 節。ほかに `LookupAccountHost` が追うリダイレクト先の 1 本)。
+
+`RevocationEndpoint` は、メタデータが宣言した失効先だけが入る。宣言が無いときと、慣例パスやホームページの link で決まったときは空になる。慣例のパスを補うことはしない。失効を試したいアプリは、空のときに慣例のパスを自分で組み立てる。https でない宣言は捨てる。メタデータ自体の採用は変えない。
 
 ### 入力
 
@@ -122,6 +125,7 @@ type Options struct {
     NodeInfo     bool // NodeInfo も読む(+2 本)
     AllowPrivate bool // この Probe 1 回だけ非公開アドレスを許す
     AlsoMastodon bool // Misskey でサインイン方式が決まった後も Mastodon 側を調べ、Secondary に記録する
+    NoIndieAuth  bool // どちらの API も答えないホストへの IndieAuth 確認を送らない
 }
 
 func (p *Prober) Probe(ctx context.Context, host string, opts Options) (Server, error)
@@ -137,6 +141,7 @@ var ErrAccountHostTemporary error // LookupAccountHost: 429・5xx・接続エラ
 - `Probe` の `host` は正規化済みのもの。記録は使わず毎回問い合わせる
 - 既定では、Misskey でサインイン方式が決まったホストに Mastodon のパスを送らない。`AlsoMastodon` を付けると続けて Mastodon 側を調べ、`mastodon_htl=yes` なら `Secondary`(`API: "mastodon"`)を付ける。副の側の打ち切りは主の判定を変えず、`Secondary` を付けずに `Probes` に `unknown` を残す
 - Misskey 側にサインイン方式が無いと確定したホストは、オプションに関わらず Mastodon 側を調べ、答えれば Mastodon で判定する(`Secondary: {API: "misskey"}`)。Mastodon 側の打ち切りは `undetermined`
+- `NoIndieAuth` を付けると、どちらの API も答えないホストへのホームページ確認を送らない。`Probes` に `indieauth` は出ない。そのホストは未対応として返る。IndieAuth の結果を使わないアプリ向けの設定である。ホームページが 401・403 を返すホストが判定保留になることも避けられる
 - Mastodon 側(主判定が Mastodon のとき、`Secondary` の Mastodon 側、後から足す Mastodon 側のすべて)は、OAuth メタデータの `scopes_supported` に `read` か `write` があるとき、または scope が書かれていないときだけメタデータを使う(段階 `metadata`)。Misskey の scope(`read:account` など)だけのメタデータ(pawkey・shorkey など Sharkey 系のフォーク)は使わず、メタデータが無いホストと同じく `/api/v2/instance` を読んで段階 `v2` / `v1`、慣例パス(`Source: "convention"`)になる。このとき `Probes["oauth_metadata"]` は `yes` のまま。Misskey 側の misskey-oauth2 の採用条件は scope を見ないので、主の `OAuth`(Misskey 側のメタデータ)と `Secondary.OAuth`(Mastodon 側の慣例パス)が別物になることがある(SPEC 4 節)
 - `LookupAccountHost` は Resolve とは別の任意の部品。acct 入力(`@user@domain`)で、アカウントのドメインとサーバーのホストが違うかもしれない(WebFinger の委任、Mastodon の LOCAL_DOMAIN ≠ WEB_DOMAIN)ときにアプリが呼ぶ。`/.well-known/webfinger` の `rel="self"`(ActivityStreams の type、https)の正規化したホストを返す。https の絶対 URL へのリダイレクトは 1 回だけ追う。接続制限は Probe と同じ。結果は保存しない。エラーは入力の誤り、`ErrNonPublic`、`ErrAccountHostUnknown`、`ErrAccountHostTemporary`
 - `Features` は `s.API` に応じて問い合わせ(基本 2 本。絵文字リアクションの宣言がまだ見つかっていない Mastodon 系だけ `/api/v1/instance` を 1 本足す)、`Features` を入れた `s` を返す(Mastodon では `Info.MastodonVersion`・`APIVersions` と段階も更新)。系統の分からないホストには何も送らない。`EmojiReaction` は宣言が見つかれば `Yes`、無ければ `Unknown`(宣言なしは対応なしを意味しない)、出所は `EmojiReactionSources`(SPEC 7 節)
@@ -152,6 +157,7 @@ type Resolver struct {
     Policy Policy
     Now    func() time.Time // nil なら time.Now
     AlsoMastodon bool       // Options.AlsoMastodon と同じ。使う前に設定する
+    NoIndieAuth  bool       // Options.NoIndieAuth と同じ。使う前に設定する
 }
 
 func (r *Resolver) Resolve(ctx context.Context, input string) (Server, error)
@@ -162,6 +168,7 @@ func (r *Resolver) Invalidate(ctx context.Context, input, reason string) error
 - `Resolve` は入力を `NormalizeHost` で正規化し、記録が新しければ問い合わせずに返す(`Cached: true`)。期限が来ていれば probe し直し、NodeInfo だけ期限なら NodeInfo だけを条件付きで確かめる(SPEC 8 節)。エラーは入力の誤り、`ErrNonPublic`、Store のエラー
 - `Features` は `Resolve` してから、記録に features が無いときだけ問い合わせて記録する。次の再 probe まで保持する。ただし `CustomEmoji` か `Search` が `Unknown` なら、`Features.CheckedAt` から `Policy.Undetermined`(既定 1 時間)で期限切れとし、次の `Features` で問い合わせ直す(`Policy.FeaturesDue`)。`EmojiReaction` の `Unknown` は期限切れにしない(宣言なしは安定した答え)。空の `EmojiReaction`(項目より前の記録)は 1 回だけ期限切れになる。期限は保存せず features の値と `checked_at` から決める
 - `AlsoMastodon` のとき、Mastodon 側を確かめていない Misskey の記録(サインイン方式あり)は、期限内でも次の `Resolve` で Mastodon 側だけを probe して `Secondary` を足す(Misskey 側はやり直さない。`Record.SecondaryCheckedAt` に時刻)。Mastodon timeline が答えれば OAuth メタデータを 1 回取り直して `Secondary.OAuth`(メタデータの `app_registration_endpoint` の登録先を含む)を作る。misskey-oauth2 の記録でも記録の `OAuth` からは組み立てない(主の `OAuth` と判定は変えない)。取り直しが 429・5xx・接続エラーなら `Secondary` を付けず(`Probes` の `oauth_metadata` は `unknown`)、メタデータが無いか Mastodon 側で使えなければ(404 など、または scope が Misskey 形式だけ)Mastodon 側の通常の規則(`/api/v2/instance`、段階 `v2` / `v1`、慣例パス)。初回の probe の中で続けて Mastodon 側を調べるときは、その probe で取ったメタデータを使い回す。Mastodon 側が打ち切りだった記録は 1 時間後に問い合わせ直す(`Policy.SecondaryDue`)。`AlsoMastodon` なしでは記録をそのまま返す
+- `NoIndieAuth` のときも記録はそのまま返す。確認ありで probe した記録には IndieAuth の方式が残ることがある。確認なしで probe した記録は、IndieAuth のホストを未対応として持つことがある。設定を変えても記録は失効しない
 - `Invalidate` は「記録どおりにやったら失敗した」の報告。サインイン方式が決まった記録は次の `Resolve` で probe し直す。`undetermined` の記録には効かず、未対応の記録は間隔が変わらない
 - 同じホストへの同時の `Resolve` / `Features` は 1 回にまとめる。非公開アドレスの許可は `Prober.AllowPrivate` で行う
 
@@ -223,18 +230,18 @@ PHP 8.2 以上、ext-curl・ext-json・ext-mbstring。Composer の PSR-4(`Fedipr
 |---|---|
 | `Server`、`Preferred()` | `Server`(公開プロパティ `host`、`status`、`reason`、`api`、`mastodonStage`、`mastodonApiVersion`、`signIn`、`oauth`、`secondary`、`redirectTo`、`info`、`features`、`probes`、`checkedAt`、`cached`)、`preferred()`、`undetermined()`、`toArray()` / `fromArray()` |
 | 定数 `Yes`、`APIMisskey` など | `Server::YES`、`Server::API_MISSKEY`、`Server::AUTH_MIAUTH`、`Server::STAGE_V2`、`Server::PROBE_NODEINFO` など |
-| `OAuthServer` | `OAuthServer`(`source`、`authorizationEndpoint`、`tokenEndpoint`、`registrationEndpoint`、`scopes`、`pkceS256`、`external`、`SOURCE_*`) |
+| `OAuthServer` | `OAuthServer`(`source`、`authorizationEndpoint`、`tokenEndpoint`、`registrationEndpoint`、`scopes`、`pkceS256`、`external`、`revocationEndpoint`、`SOURCE_*`)。`revocationEndpoint` はコンストラクタの最後の引数で、JSON では `token_endpoint` の次に出る |
 | `Secondary` | `Secondary`(`api`、`mastodonStage`、`mastodonApiVersion`、`signIn`、`oauth`) |
 | `Info`、`Features`、`NodeInfoCache`、`Record` | 同名のクラス(`Record` は `secondaryCheckedAt` も) |
 | `New(timeout, ua)` | `new Prober(new CurlTransport($timeout), $userAgent)`。コンストラクタは `(Transport $transport, string $userAgent = '', string $scheme = 'https', ?callable $now = null)` |
-| `Prober.Probe(ctx, host, Options{NodeInfo, AlsoMastodon})` | `$prober->probe(string $host, bool $nodeInfo = false, bool $alsoMastodon = false): Server` |
+| `Prober.Probe(ctx, host, Options{NodeInfo, AlsoMastodon, NoIndieAuth})` | `$prober->probe(string $host, bool $nodeInfo = false, bool $alsoMastodon = false, bool $noIndieAuth = false): Server` |
 | `Prober.LookupAccountHost` | `$prober->lookupAccountHost(string $user, string $domain): string`。例外 `AccountHostUnknown`、`AccountHostTemporary`(メッセージが理由)、`NonPublic`、`\InvalidArgumentException` |
 | `Prober.Features` | `$prober->features(Server $s, ?\DateTimeImmutable $now = null): Server` |
 | `Options.AllowPrivate` / `Prober.AllowPrivate` | `new CurlTransport(10.0, null, allowPrivate: true)`(Transport 単位) |
 | `ErrNonPublic` | 例外 `NonPublic`。入力の誤りは `\InvalidArgumentException` |
 | `NormalizeHost`、`Public` | `Host::normalize()`、`Host::isPublic()` |
 | `ParseInput`、`Input` | `Input::parse()`、`Input`(readonly の `host`、`username`、`kind`、`scheme`) |
-| `NewResolver(p, s)`、`Resolver.AlsoMastodon` | `new Resolver(Prober $prober, Store $store, Policy $policy = new Policy(), ?callable $now = null, bool $alsoMastodon = false)` |
+| `NewResolver(p, s)`、`Resolver.AlsoMastodon`、`Resolver.NoIndieAuth` | `new Resolver(Prober $prober, Store $store, Policy $policy = new Policy(), ?callable $now = null, bool $alsoMastodon = false, bool $noIndieAuth = false)` |
 | `Resolve` / `Features` / `Invalidate` | `resolve(string $input): Server` / `features(string $input): Server` / `invalidate(string $input, string $reason): void` |
 | `Store`、`Lister` | `Store` インターフェース(`get(string $host): ?Record`、`put(Record $rec): void`、`list(): array`) |
 | `MemoryStore`、`FileStore` | `MemoryStore`、`new FileStore(string $path)`(Go と同じファイル。排他ロックをかけて読み書きする) |
@@ -254,6 +261,7 @@ fediprobe -cache servers.json host...              # 新しい記録は再利用
 fediprobe -cache servers.json -invalidate 理由 host # 記録が違ったと報告してから resolve
 fediprobe -features host...                        # 機能も問い合わせる
 fediprobe -also-mastodon host...                   # Misskey 系の Mastodon 側も調べる(secondary)
+fediprobe -no-indieauth host...                    # IndieAuth のホームページ確認を送らない
 fediprobe -allow-private host...                   # 非公開アドレスにも接続する
 fediprobe -cache servers.json -stats               # 実装名 × API ごとのホスト数
 ```
@@ -264,6 +272,7 @@ fediprobe -cache servers.json -stats               # 実装名 × API ごとの�
 | `-invalidate reason` | `-cache` と併用。各ホストを `Invalidate` してから resolve する |
 | `-features` | `Features` も問い合わせる |
 | `-also-mastodon` | `AlsoMastodon`(Prober と Resolver の両方) |
+| `-no-indieauth` | `NoIndieAuth`(Prober と Resolver の両方) |
 | `-allow-private` | 非公開アドレスへの接続を許す |
 | `-stats` | `-cache` と併用。記録を実装名 × API で数える |
 | `-timeout d` | 1 リクエストのタイムアウト(既定 `10s`) |
@@ -279,6 +288,6 @@ fediprobe -cache servers.json -stats               # 実装名 × API ごとの�
 ## 6. fedisum での使い方(想定)
 
 1. ログイン画面で入力を受け取る(必要なら `ParseInput` でホストを取る)→ allowed_hosts を確認 → `Resolve`。acct 入力でドメインとサーバーが違いうるなら、先に `LookupAccountHost`(分からなければドメインのまま)して、そのホストで allowed_hosts を確認する
-2. `Preferred()` で分岐: `miauth` は今の流れ、`mastodon-oauth` は `OAuth.RegistrationEndpoint` で登録 → 認可(`PKCES256` なら PKCE を付ける)、`misskey-oauth2` は OAuth2 + PKCE、`indieauth` は未対応として扱うか別の流れ
+2. `Preferred()` で分岐: `miauth` は今の流れ、`mastodon-oauth` は `OAuth.RegistrationEndpoint` で登録 → 認可(`PKCES256` なら PKCE を付ける)、`misskey-oauth2` は OAuth2 + PKCE、`indieauth` は未対応として扱うか別の流れ。IndieAuth を使わないなら、Resolver に `NoIndieAuth` を付けて確認自体を省く。トークンの失効は `OAuth.RevocationEndpoint` へ送る。空のときは慣例のパスをアプリ側で組み立てる
 3. `Status == undetermined` なら「今は判定できない、時間をおいて」と表示。`RedirectTo` があれば利用者に確認してそのホストで `Resolve`。SignIn が空で ok なら「未対応のサーバー」
 4. 認可・トークン交換・HTL 取得が記録と食い違ったら `Invalidate`
