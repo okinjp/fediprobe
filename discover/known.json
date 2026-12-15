@@ -18,7 +18,7 @@
     {"name": "clipsymphony", "status": "checked", "verdict": "none", "checked_at": "2026-12-06", "aliases": ["clipsymphonyactivitypubservice"], "note": "SURVEY・2026-12-06 の探索コマンドとも NodeInfo なし。FediDB の slug は clipsymphonyactivitypubservice"},
     {"name": "cluckey", "status": "vector", "verdict": "misskey / miauth", "checked_at": "2026-12-07", "vectors": ["cluckey"], "note": "SURVEY 追補 4(1 台。Calckey のフォーク。/api/v1/timelines/home は Misskey 形式の 401 で secondary なし)"},
     {"name": "concrnt-ap-bridge", "status": "checked", "verdict": "none", "checked_at": "2026-12-15", "note": "SURVEY 追補 6(2 台のみ none、ホスト上限で partial。NodeInfo の名前も一致。0.1.0)"},
-    {"name": "dolphin", "status": "vector", "verdict": "misskey", "checked_at": "2026-12-15", "vectors": ["dolphin"], "note": "SURVEY 追補 6(候補 1 台のみ。MiAuth・メタデータなしでサインイン方式なし)"},
+    {"name": "dolphin", "status": "vector", "verdict": "misskey", "checked_at": "2026-12-15", "vectors": ["dolphin"], "note": "SURVEY 追補 6(候補 1 台のみ。Misskey v11 系で MiAuth・メタデータなし、サインイン方式なし)"},
     {"name": "elektrine", "status": "checked", "verdict": "none", "checked_at": "2026-12-06", "note": "SURVEY: FediDB 11〜50 位"},
     {"name": "elythia", "status": "vector", "verdict": "misskey / miauth", "checked_at": "2026-12-06", "vectors": ["misskey-miauth"], "note": "SURVEY: FediDB 11〜50 位"},
     {"name": "emissary", "status": "checked", "verdict": "none", "checked_at": "2026-12-15", "note": "SURVEY 追補 6(3 台とも none、NodeInfo の名前も一致。0.9.0)"},

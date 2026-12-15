@@ -1,6 +1,6 @@
 {
   "name": "dolphin",
-  "description": "dolphin 1.4.0-20231128081000(Misskey 系、2026-12-15 の実測、探索コマンド): Misskey の HTL は 401 JSON(CREDENTIAL_REQUIRED)で api は misskey だが、MiAuth の確認もメタデータも Mastodon の HTL も 404 text/plain で、サインイン方式なし。候補ホストが 1 台だけだったため、確かめたのはその 1 台。NodeInfo の metadata(サーバー名・管理者名・メールアドレス)は削った",
+  "description": "dolphin 1.4.0-20231128081000(Misskey v11 のバックエンドを基にした軽量フォーク、2026-12-15 の実測、探索コマンド): Misskey の HTL は 401 JSON(CREDENTIAL_REQUIRED)で api は misskey だが、MiAuth の確認もメタデータも Mastodon の HTL も 404 text/plain で、サインイン方式なし。MiAuth は Misskey v12.27.0 以降の方式で、v11 系には無いことが理由とみられる(旧来のアプリ作成によるトークン取得は probe していない)。候補ホストが 1 台だけだったため、確かめたのはその 1 台。NodeInfo の metadata(サーバー名・管理者名・メールアドレス)は削った",
   "options": {
     "nodeinfo": true
   },
