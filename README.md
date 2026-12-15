@@ -188,3 +188,5 @@ go run ./cmd/fediprobe-discover -names yojo-art,letter -also-mastodon  # 名前�
 ## ライセンス
 
 [MIT](LICENSE)
+
+このレポジトリはえーあいを使っています。 ![AI Slop](https://img.shields.io/badge/AI%20Slop-100%25-yellow)
