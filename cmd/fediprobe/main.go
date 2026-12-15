@@ -30,7 +30,7 @@ const userAgent = "fediprobe/0.2 (+https://github.com/okinjp/fediprobe)"
 func main() {
 	cache := flag.String("cache", "", "JSON file to keep the results in (store schema 1)")
 	invalidate := flag.String("invalidate", "", "with -cache: report the records wrong for this reason before resolving")
-	features := flag.Bool("features", false, "also ask for custom emoji and search")
+	features := flag.Bool("features", false, "also ask for custom emoji, search and emoji reaction declarations")
 	alsoMastodon := flag.Bool("also-mastodon", false, "also probe the Mastodon API of Misskey hosts with a sign-in (secondary)")
 	allowPrivate := flag.Bool("allow-private", false, "connect to loopback, private and other non-public addresses too")
 	stats := flag.Bool("stats", false, "with -cache: print hosts per software name and API")

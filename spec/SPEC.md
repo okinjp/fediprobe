@@ -246,17 +246,26 @@ Mastodon のアプリ登録(`POST /api/v1/apps`)は probe しない。最初の�
 
 ### `features`
 
-クライアントが要る機能の有無。判定とは別に、アプリが求めたとき(Go: `Prober.Features` / `Resolver.Features`、PHP: `features`)だけ API 系統ごとに 2 本問い合わせる。値は `yes` / `no` / `unknown`。
+クライアントが要る機能の有無。判定とは別に、アプリが求めたとき(Go: `Prober.Features` / `Resolver.Features`、PHP: `features`)だけ API 系統ごとに問い合わせる(基本 2 本。絵文字リアクションの宣言がまだ見つかっていない Mastodon 系だけ、条件で 1 本足す)。値は `yes` / `no` / `unknown`。
 
 | 機能 | Misskey 系 | Mastodon 系 |
 |---|---|---|
 | カスタム絵文字 `custom_emoji` | `POST /api/emojis`(本文 `{}`)が 200 で Content-Type が JSON | `GET /api/v1/custom_emojis` が 200 で Content-Type が JSON |
 | 検索 `search`(非ログイン時の値) | `POST /api/meta`(本文 `{}`)の `policies.canSearchNotes` が真偽値ならその値、無ければ `unknown` | v2 instance の `configuration.search.enabled` が真偽値ならその値、無ければ `unknown` |
+| 絵文字リアクション `emoji_reaction` | `yes`(リアクションは Misskey API の素の機能。追加のリクエストなし) | 宣言が 1 つでも見つかれば `yes`、見つからなければ `unknown` |
 
 - 絵文字一覧そのものは持たない(数百 KiB になる)。本文は読まず、有無と取得先(`custom_emoji_endpoint`: `"METHOD path"`)だけ
 - 絵文字の問い合わせで打ち切り(3 節)になったら検索は問い合わせず `unknown`
-- API の系統が分からないホスト(IndieAuth、未対応、判定保留)には何も送らず、`custom_emoji: no`、`search: no` を返す
-- Resolver は features を記録に入れ、次の再 probe まで保持する(その間は問い合わせない。NodeInfo だけの再取得では消えない)。ただし `custom_emoji` か `search` が `unknown` なら、features の `checked_at` から 1 時間(8 節の `undetermined` と同じ間隔、`policy.json` の `undetermined`)で期限切れとし、次の Features の呼び出しで問い合わせ直す(Go: `Policy.FeaturesDue`、PHP: `Policy::featuresDue`)。期限は保存せず、features の値と `checked_at` から決める(schema 1 にキーは足さない)。判定の記録の期限(Resolve)には影響しない
+- API の系統が分からないホスト(IndieAuth、未対応、判定保留)には何も送らず、`custom_emoji: no`、`search: no`、`emoji_reaction: no` を返す
+- `emoji_reaction` は宣言の有無だけを見る。宣言が無いことは対応なしを意味しない(宣言なしでリアクションできる実例がある)ので、API の系統が分かっているホストでは `no` にせず `unknown` にする。打ち切りで宣言を確かめられなかったときも `unknown`(手元にある宣言で `yes` が決まっていればそのまま)
+- 宣言として認めるものと、出所を表す `emoji_reaction_sources`(文字列の配列、無ければ省く)の値:
+  - NodeInfo の `metadata.features` 配列の `emoji_reaction` / `pleroma_emoji_reactions` / `custom_emoji_reactions` → `nodeinfo_features:<値>`。記録済みの `info.metadata` から読み、追加のリクエストはしない。自己申告だが、ここでは `yes` の根拠にだけ使い、`no` の根拠にはしない
+  - instance 文書(v2 / v1)の `fedibird_capabilities` 配列の `emoji_reaction` → `instance_v2:fedibird_capabilities` / `instance_v1:fedibird_capabilities`
+  - instance 文書の `pleroma.metadata.features` または `pleroma.features` 配列の `pleroma_emoji_reactions` / `custom_emoji_reactions` / `pleroma_custom_emoji_reactions` → `instance_v2:pleroma_features` / `instance_v1:pleroma_features`
+  - instance 文書の `configuration.emoji_reactions` オブジェクト → `instance_v2:configuration_emoji_reactions` / `instance_v1:configuration_emoji_reactions`
+  - Misskey 系 → `misskey_api`(NodeInfo の宣言があればそれも足す)
+- Mastodon 系では、検索で読む v2 instance の宣言を見る。どこにも宣言が見つかっていないときだけ `GET /api/v1/instance` を 1 本足して読む(v2 instance が無い、または宣言が v1 にだけあるホストがあるため)。宣言が見つかっていれば v1 は問い合わせない。形が合わないもの(配列でない、要素が文字列でない、`configuration.emoji_reactions` がオブジェクトでない)は宣言として数えない。v1 instance は宣言だけを読み、`info` や段階には使わない
+- Resolver は features を記録に入れ、次の再 probe まで保持する(その間は問い合わせない。NodeInfo だけの再取得では消えない)。ただし `custom_emoji` か `search` が `unknown` なら、features の `checked_at` から 1 時間(8 節の `undetermined` と同じ間隔、`policy.json` の `undetermined`)で期限切れとし、次の Features の呼び出しで問い合わせ直す(Go: `Policy.FeaturesDue`、PHP: `Policy::featuresDue`)。`emoji_reaction` の `unknown` は期限切れにしない(宣言なしは安定した答えで、期限切れにすると宣言の無いホストへ 1 時間ごとに問い合わせ続けることになる)。`emoji_reaction` が空の記録(この項目より前の記録)は 1 回だけ期限切れとして問い合わせ直し、項目を埋める。期限は保存せず、features の値と `checked_at` から決める(schema 1 にキーは足さない)。判定の記録の期限(Resolve)には影響しない
 
 ## 8. 再取得の間隔と条件付き取得・失効・Invalidate
 
@@ -267,7 +276,7 @@ Mastodon のアプリ登録(`POST /api/v1/apps`)は probe しない。最初の�
 | サインイン方式が決まった | 7 日 |
 | 未対応(`ok` でサインイン方式なし) | 1 日 |
 | `undetermined` | 1 時間 |
-| features に `unknown` を含む | 1 時間(features だけ。7 節) |
+| features の `custom_emoji` か `search` が `unknown` | 1 時間(features だけ。7 節。`emoji_reaction` の `unknown` は含まない) |
 | NodeInfo の文書 | 1 日。`Cache-Control: max-age` が長ければそれに従い、上限 7 日 |
 | `/.well-known/nodeinfo` | max-age に従い、上限 7 日。max-age が無ければ 7 日 |
 
@@ -298,7 +307,7 @@ Store の JSON は Go と PHP で同じ形で、`store.json` がその見本(両
 
 - 省略できるキーを足すときは schema を上げない(`oauth.external` は省略時 `false`、`secondary` と `secondary_checked_at` は省略時なし)
 - `schema` が無いファイル(schema 1 より前の形)は空として読む(キャッシュなので probe し直す)。1 以外の schema はエラー
-- 時刻は RFC 3339 の UTC(秒単位、`2026-12-06T00:00:00Z`)。値が無い・空のキーは省く(`probes` と、`oauth` の `source`・`authorization_endpoint`・`token_endpoint`・`pkce_s256`、`features` の `custom_emoji`・`search` は常に出す)
+- 時刻は RFC 3339 の UTC(秒単位、`2026-12-06T00:00:00Z`)。値が無い・空のキーは省く(`probes` と、`oauth` の `source`・`authorization_endpoint`・`token_endpoint`・`pkce_s256`、`features` の `custom_emoji`・`search`・`emoji_reaction` は常に出す(`emoji_reaction_sources` は空なら省く))
 - Record は Server(10 節の判定結果)に、再取得のための項目を足したもの。`cached` は保存しない
 
 | キー | 中身 |
@@ -310,7 +319,7 @@ Store の JSON は Go と PHP で同じ形で、`store.json` がその見本(両
 | `oauth` | `source`(`metadata` / `convention` / `link`)、`authorization_endpoint`、`token_endpoint`、`registration_endpoint`、`scopes`、`pkce_s256`、`external`(別ホストのエンドポイントがあるときだけ `true`。無ければ省く。省略は `false`) |
 | `secondary` | 6 節。`api`、`mastodon_stage`、`mastodon_api_version`、`sign_in`、`oauth`(値の無いキーは省く) |
 | `redirect_to` | 3 節 |
-| `info`、`features` | 7 節(`features` は `custom_emoji`、`custom_emoji_endpoint`、`search`、`checked_at`) |
+| `info`、`features` | 7 節(`features` は `custom_emoji`、`custom_emoji_endpoint`、`search`、`emoji_reaction`、`emoji_reaction_sources`、`checked_at`) |
 | `probes` | probe 名 → `yes` / `no` / `unknown` / `other_host`(`other_host` は今は `nodeinfo` だけ。根拠。キーは増えることがある) |
 | `checked_at`、`first_seen` | 最後に probe した時刻、最初に記録した時刻 |
 | `secondary_checked_at` | Mastodon 側だけを後から確かめた時刻(8 節)。probe と一緒に調べたときは書かない(`checked_at` と同じ) |
@@ -353,7 +362,7 @@ API の返り値(Server)は Record から再取得の項目(`first_seen`、`seco
 
 新しい実装を見つけたら、実測した応答でベクタを足し、全実装で通す。未知の実装の探索とベクタの下書きは `fediprobe-discover`(README)が行うが、仕様の外で、採用は人が行う。
 
-### 現在のベクタ(90 件)と共通データ
+### 現在のベクタ(95 件)と共通データ
 
 `webfinger.json` は 19 ケース。
 
@@ -368,4 +377,5 @@ API の返り値(Server)は Record から再取得の項目(`first_seen`、`seco
 | リダイレクト | `redirect-not-followed`、`redirect-to-www`、`redirect-to-subdomain` |
 | NodeInfo | `nodeinfo-recorded`、`nodeinfo-other-host`、`nodeinfo-profile-parameter`、`nodeinfo-conditional-304`、`nodeinfo-version-changed` |
 | 記録と失効 | `invalidated`、`features-unknown-expired`、`features-unknown-kept`、`features-known-kept`、`also-mastodon-added`(保存済みの記録に Mastodon 側だけ足す)、`also-mastodon-added-refetches-metadata`(misskey-oauth2 の記録に足すときはメタデータを取り直し、別の登録先を保つ)、`also-mastodon-added-metadata-rate-limited`(その取り直しが 429)、`also-mastodon-added-metadata-gone`(取り直しが 404 なら v2)、`also-mastodon-added-misskey-scopes`(取り直したメタデータが Misskey の scope だけなら v2 の慣例パス)、`also-mastodon-off-cached`、`also-mastodon-retry`、`also-mastodon-retry-wait` |
+| 機能 `features` | `features-reaction-misskey-nodeinfo`(Misskey 系は宣言なしでも `yes`、NodeInfo の宣言を source に足す)、`features-reaction-fedibird-v2`(v2 の宣言で決まり v1 を送らない)、`features-reaction-pleroma-v1`(v2 が 404 で宣言は v1 のみ)、`features-reaction-nodeinfo-only`(宣言は NodeInfo のみ、v1 を送らない)、`features-reaction-unknown`(宣言なし・形違いは `unknown`) |
 | 接続先 | `private-refused`、`allow-private` |

@@ -88,7 +88,7 @@ func (r *Resolver) Resolve(ctx context.Context, input string) (Server, error) {
 
 // Features returns the host's Features (spec section 7), asking the host
 // once per probe of it: they are kept with the record until it is probed
-// again. Features with an Unknown among them are kept for
+// again. Features with an Unknown CustomEmoji or Search are kept for
 // Policy.Undetermined only, and then asked again (Policy.FeaturesDue).
 func (r *Resolver) Features(ctx context.Context, input string) (Server, error) {
 	host, err := NormalizeHost(input)

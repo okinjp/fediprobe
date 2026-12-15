@@ -903,7 +903,8 @@ type v2Instance struct {
 	version    string
 	apiVersion int
 	apiVers    map[string]int
-	search     string // Yes | No | Unknown
+	search     string   // Yes | No | Unknown
+	reaction   []string // emoji reaction declaration sources (features.go)
 }
 
 func (v *v2Instance) addTo(i *Info) *Info {
@@ -949,6 +950,7 @@ func (r *probeRun) v2Instance() (string, *v2Instance) {
 			}
 		}
 	}
+	v.reaction = instanceReactionSources(m, "instance_v2")
 	return Yes, v
 }
 

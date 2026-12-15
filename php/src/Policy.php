@@ -48,12 +48,16 @@ final class Policy
     /**
      * Whether the features kept with a record (null: none) are asked again
      * now. Features that are all yes or no are kept until the host is probed
-     * again; any unknown among them is kept for $undetermined only, counted
-     * from their checked_at.
+     * again; an unknown customEmoji or search is kept for $undetermined
+     * only, counted from their checked_at. An unknown emojiReaction does
+     * not expire them: no declaration is a stable, expected answer, and
+     * expiring on it would re-ask declaration-less hosts every
+     * $undetermined forever. An empty emojiReaction (a record from before
+     * the field) is due once, so old records pick the field up.
      */
     public function featuresDue(?Features $f, \DateTimeImmutable $now): bool
     {
-        if ($f === null) {
+        if ($f === null || $f->emojiReaction === '') {
             return true;
         }
         if ($f->customEmoji !== Server::UNKNOWN && $f->search !== Server::UNKNOWN) {

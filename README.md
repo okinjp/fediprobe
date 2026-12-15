@@ -1,6 +1,6 @@
 # fediprobe
 
-Fediverse サーバーが話す API(Misskey / Mastodon)とログイン方式(MiAuth / Misskey OAuth2 / Mastodon OAuth / IndieAuth、PKCE の有無)を、**実装名ではなく機能 probe で**判定する Go モジュールと PHP ライブラリ。マイナーフォークや互換実装(Elythia、Seiran、kmyblue など)も実装名の一覧に頼らず判定できる。Mastodon 互換は「どこまで使えるか」の段階(v1 / v2 / metadata / api_versions)も返す。NodeInfo の実装名・バージョンは読むが、判定には使わず記録するだけ。求められればカスタム絵文字と検索の有無も調べる。
+Fediverse サーバーが話す API(Misskey / Mastodon)とログイン方式(MiAuth / Misskey OAuth2 / Mastodon OAuth / IndieAuth、PKCE の有無)を、**実装名ではなく機能 probe で**判定する Go モジュールと PHP ライブラリ。マイナーフォークや互換実装(Elythia、Seiran、kmyblue など)も実装名の一覧に頼らず判定できる。Mastodon 互換は「どこまで使えるか」の段階(v1 / v2 / metadata / api_versions)も返す。NodeInfo の実装名・バージョンは読むが、判定には使わず記録するだけ。求められればカスタム絵文字・検索・絵文字リアクションの宣言の有無も調べる。
 
 ## 仕様と実装
 
@@ -29,7 +29,7 @@ Fediverse サーバーが話す API(Misskey / Mastodon)とログイン方式(MiA
 
 - Mastodon のアプリ登録(`POST /api/v1/apps`)は probe しない。最初のログイン時の登録がその確認になる。Misskey でサインイン方式が分かったサーバーには、既定では Mastodon のパスを投げない(`AlsoMastodon` を付けたときだけ、Mastodon 側も調べて `secondary` に記録する。Seiran・Firefish など両 API を話す実装向け)
 - NodeInfo は求められたときだけ最後に読む。Resolver では文書を 1 日(`Cache-Control: max-age` が長ければ最長 7 日)、`/.well-known/nodeinfo` を max-age(既定・上限 7 日)のあいだ再利用し、ETag / Last-Modified があれば条件付きで取る。失敗したら 1 時間は取り直さない
-- 機能(絵文字・検索)は求められたときだけ 2 本。結果は次の再 probe まで再利用する(`unknown` を含むときは 1 時間で問い合わせ直す)
+- 機能(絵文字・検索・絵文字リアクションの宣言)は求められたときだけ基本 2 本(宣言がまだ見つかっていない Mastodon 系だけ 1 本足す)。結果は次の再 probe まで再利用する(絵文字・検索が `unknown` のときは 1 時間で問い合わせ直す。宣言なしの `unknown` はそのまま保持する)
 - 認可・トークンのエンドポイントは https なら別ホストでも採用し(独自ドメインの Micro.blog、別ホストの認可基盤)、そのときは `oauth.external: true` を付ける
 - 429・5xx・接続エラーでその場で打ち切る(`undetermined`)
 - `Resolver` が結果をホスト単位で再利用する(`DefaultPolicy`: 方式が決まった 7 日、未対応 1 日、判定保留 1 時間)。記録どおりの方式でログインが失敗したら `Invalidate` で報告し、次の `Resolve` で probe し直す。同じホストへの同時の問い合わせは 1 回の probe にまとめる(Go)
@@ -108,7 +108,7 @@ CLI(`go run ./cmd/fediprobe` か `go install github.com/okinjp/fediprobe/cmd/fed
 ```sh
 fediprobe mi.okin-jp.net                     # 毎回 probe(NodeInfo も読む)
 fediprobe -cache servers.json mi.okin-jp.net # 新しい記録は再利用、無いか古ければ probe して記録
-fediprobe -features si.okin-jp.net           # カスタム絵文字と検索の有無も
+fediprobe -features si.okin-jp.net           # カスタム絵文字・検索・絵文字リアクションの宣言も
 fediprobe -cache servers.json -stats         # 実装名 × API ごとのホスト数
 ```
 

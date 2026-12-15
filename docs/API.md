@@ -77,7 +77,9 @@ type Features struct {
     CustomEmoji         string    `json:"custom_emoji"`                    // Yes | No | Unknown
     CustomEmojiEndpoint string    `json:"custom_emoji_endpoint,omitempty"` // "METHOD path"
     Search              string    `json:"search"`                          // 非ログイン時の値
-    CheckedAt           time.Time `json:"checked_at,omitzero"`
+    EmojiReaction        string    `json:"emoji_reaction"`                   // Yes | No | Unknown(宣言なしは Unknown、No は系統不明のときだけ)
+    EmojiReactionSources []string  `json:"emoji_reaction_sources,omitempty"` // 宣言の出所(SPEC 7 節)
+    CheckedAt            time.Time `json:"checked_at,omitzero"`
 }
 ```
 
@@ -137,7 +139,7 @@ var ErrAccountHostTemporary error // LookupAccountHost: 429・5xx・接続エラ
 - Misskey 側にサインイン方式が無いと確定したホストは、オプションに関わらず Mastodon 側を調べ、答えれば Mastodon で判定する(`Secondary: {API: "misskey"}`)。Mastodon 側の打ち切りは `undetermined`
 - Mastodon 側(主判定が Mastodon のとき、`Secondary` の Mastodon 側、後から足す Mastodon 側のすべて)は、OAuth メタデータの `scopes_supported` に `read` か `write` があるとき、または scope が書かれていないときだけメタデータを使う(段階 `metadata`)。Misskey の scope(`read:account` など)だけのメタデータ(pawkey・shorkey など Sharkey 系のフォーク)は使わず、メタデータが無いホストと同じく `/api/v2/instance` を読んで段階 `v2` / `v1`、慣例パス(`Source: "convention"`)になる。このとき `Probes["oauth_metadata"]` は `yes` のまま。Misskey 側の misskey-oauth2 の採用条件は scope を見ないので、主の `OAuth`(Misskey 側のメタデータ)と `Secondary.OAuth`(Mastodon 側の慣例パス)が別物になることがある(SPEC 4 節)
 - `LookupAccountHost` は Resolve とは別の任意の部品。acct 入力(`@user@domain`)で、アカウントのドメインとサーバーのホストが違うかもしれない(WebFinger の委任、Mastodon の LOCAL_DOMAIN ≠ WEB_DOMAIN)ときにアプリが呼ぶ。`/.well-known/webfinger` の `rel="self"`(ActivityStreams の type、https)の正規化したホストを返す。https の絶対 URL へのリダイレクトは 1 回だけ追う。接続制限は Probe と同じ。結果は保存しない。エラーは入力の誤り、`ErrNonPublic`、`ErrAccountHostUnknown`、`ErrAccountHostTemporary`
-- `Features` は `s.API` に応じて 2 本問い合わせ、`Features` を入れた `s` を返す(Mastodon では `Info.MastodonVersion`・`APIVersions` と段階も更新)。系統の分からないホストには何も送らない
+- `Features` は `s.API` に応じて問い合わせ(基本 2 本。絵文字リアクションの宣言がまだ見つかっていない Mastodon 系だけ `/api/v1/instance` を 1 本足す)、`Features` を入れた `s` を返す(Mastodon では `Info.MastodonVersion`・`APIVersions` と段階も更新)。系統の分からないホストには何も送らない。`EmojiReaction` は宣言が見つかれば `Yes`、無ければ `Unknown`(宣言なしは対応なしを意味しない)、出所は `EmojiReactionSources`(SPEC 7 節)
 
 ### Resolver と Store
 
@@ -158,7 +160,7 @@ func (r *Resolver) Invalidate(ctx context.Context, input, reason string) error
 ```
 
 - `Resolve` は入力を `NormalizeHost` で正規化し、記録が新しければ問い合わせずに返す(`Cached: true`)。期限が来ていれば probe し直し、NodeInfo だけ期限なら NodeInfo だけを条件付きで確かめる(SPEC 8 節)。エラーは入力の誤り、`ErrNonPublic`、Store のエラー
-- `Features` は `Resolve` してから、記録に features が無いときだけ問い合わせて記録する。次の再 probe まで保持する。ただし `CustomEmoji` か `Search` が `Unknown` なら、`Features.CheckedAt` から `Policy.Undetermined`(既定 1 時間)で期限切れとし、次の `Features` で問い合わせ直す(`Policy.FeaturesDue`)。期限は保存せず features の値と `checked_at` から決める
+- `Features` は `Resolve` してから、記録に features が無いときだけ問い合わせて記録する。次の再 probe まで保持する。ただし `CustomEmoji` か `Search` が `Unknown` なら、`Features.CheckedAt` から `Policy.Undetermined`(既定 1 時間)で期限切れとし、次の `Features` で問い合わせ直す(`Policy.FeaturesDue`)。`EmojiReaction` の `Unknown` は期限切れにしない(宣言なしは安定した答え)。空の `EmojiReaction`(項目より前の記録)は 1 回だけ期限切れになる。期限は保存せず features の値と `checked_at` から決める
 - `AlsoMastodon` のとき、Mastodon 側を確かめていない Misskey の記録(サインイン方式あり)は、期限内でも次の `Resolve` で Mastodon 側だけを probe して `Secondary` を足す(Misskey 側はやり直さない。`Record.SecondaryCheckedAt` に時刻)。Mastodon timeline が答えれば OAuth メタデータを 1 回取り直して `Secondary.OAuth`(メタデータの `app_registration_endpoint` の登録先を含む)を作る。misskey-oauth2 の記録でも記録の `OAuth` からは組み立てない(主の `OAuth` と判定は変えない)。取り直しが 429・5xx・接続エラーなら `Secondary` を付けず(`Probes` の `oauth_metadata` は `unknown`)、メタデータが無いか Mastodon 側で使えなければ(404 など、または scope が Misskey 形式だけ)Mastodon 側の通常の規則(`/api/v2/instance`、段階 `v2` / `v1`、慣例パス)。初回の probe の中で続けて Mastodon 側を調べるときは、その probe で取ったメタデータを使い回す。Mastodon 側が打ち切りだった記録は 1 時間後に問い合わせ直す(`Policy.SecondaryDue`)。`AlsoMastodon` なしでは記録をそのまま返す
 - `Invalidate` は「記録どおりにやったら失敗した」の報告。サインイン方式が決まった記録は次の `Resolve` で probe し直す。`undetermined` の記録には効かず、未対応の記録は間隔が変わらない
 - 同じホストへの同時の `Resolve` / `Features` は 1 回にまとめる。非公開アドレスの許可は `Prober.AllowPrivate` で行う

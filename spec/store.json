@@ -92,6 +92,7 @@
         "custom_emoji": "yes",
         "custom_emoji_endpoint": "GET /api/v1/custom_emojis",
         "search": "yes",
+        "emoji_reaction": "unknown",
         "checked_at": "2026-12-06T00:05:00Z"
       },
       "probes": {

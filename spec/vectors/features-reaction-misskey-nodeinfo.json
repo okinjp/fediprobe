@@ -1,0 +1,90 @@
+{
+  "name": "features-reaction-misskey-nodeinfo",
+  "description": "Misskey 系はリアクションが API の素の機能なので宣言なしでも yes(source は misskey_api)。NodeInfo の metadata.features に宣言があれば source に足す。追加のリクエストはない",
+  "options": {
+    "features": true
+  },
+  "now": "2026-12-06T00:00:00Z",
+  "previous": {
+    "host": "{host}",
+    "status": "ok",
+    "api": "misskey",
+    "sign_in": [
+      "miauth"
+    ],
+    "oauth": {
+      "source": "convention",
+      "authorization_endpoint": "https://{host}/oauth/authorize",
+      "token_endpoint": "https://{host}/oauth/token",
+      "registration_endpoint": "https://{host}/api/v1/apps",
+      "pkce_s256": false
+    },
+    "info": {
+      "metadata": {
+        "features": [
+          "emoji_reaction"
+        ]
+      }
+    },
+    "probes": {
+      "misskey_htl": "yes",
+      "mastodon_htl": "no"
+    },
+    "checked_at": "2026-12-05T00:00:00Z",
+    "first_seen": "2026-11-01T00:00:00Z",
+    "nodeinfo_cache": {
+      "well_known": {
+        "checked_at": "2026-12-05T00:00:00Z",
+        "expires_at": "2026-12-12T00:00:00Z"
+      }
+    }
+  },
+  "responses": {
+    "POST /api/emojis": {
+      "status": 200,
+      "content_type": "application/json; charset=utf-8",
+      "body": "{\"emojis\":[]}"
+    },
+    "POST /api/meta": {
+      "status": 200,
+      "content_type": "application/json; charset=utf-8",
+      "body": "{\"policies\":{\"canSearchNotes\":true}}"
+    }
+  },
+  "default": {
+    "status": 404,
+    "content_type": "text/html; charset=utf-8",
+    "body": "<!DOCTYPE html><html></html>"
+  },
+  "expect": {
+    "api": "misskey",
+    "auth": "miauth",
+    "oauth_metadata": false,
+    "pkce_s256": false,
+    "undetermined": false,
+    "reason": "",
+    "mastodon_stage": "",
+    "redirect_to": "",
+    "software": "",
+    "version": "",
+    "features": {
+      "custom_emoji": "yes",
+      "custom_emoji_endpoint": "POST /api/emojis",
+      "search": "yes",
+      "emoji_reaction": "yes",
+      "emoji_reaction_sources": [
+        "misskey_api",
+        "nodeinfo_features:emoji_reaction"
+      ],
+      "checked_at": "2026-12-06T00:00:00Z"
+    },
+    "probes": {
+      "misskey_htl": "yes",
+      "mastodon_htl": "no"
+    },
+    "requests": [
+      "POST /api/emojis",
+      "POST /api/meta"
+    ]
+  }
+}

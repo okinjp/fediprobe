@@ -45,6 +45,10 @@
     "features": {
       "custom_emoji": "no",
       "search": "unknown",
+      "emoji_reaction": "yes",
+      "emoji_reaction_sources": [
+        "misskey_api"
+      ],
       "checked_at": "2026-12-06T00:00:00Z"
     },
     "probes": {

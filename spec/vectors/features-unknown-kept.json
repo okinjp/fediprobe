@@ -26,6 +26,7 @@
     "features": {
       "custom_emoji": "unknown",
       "search": "unknown",
+      "emoji_reaction": "unknown",
       "checked_at": "2026-12-05T23:30:00Z"
     },
     "probes": {
@@ -64,6 +65,7 @@
     "features": {
       "custom_emoji": "unknown",
       "search": "unknown",
+      "emoji_reaction": "unknown",
       "checked_at": "2026-12-05T23:30:00Z"
     },
     "probes": {

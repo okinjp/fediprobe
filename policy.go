@@ -52,10 +52,14 @@ func (p Policy) Due(rec *Record, now time.Time) (probe, nodeInfo bool) {
 
 // FeaturesDue reports whether the features kept with a record (nil: none)
 // are asked again now. Features that are all Yes or No are kept until the
-// host is probed again; any Unknown among them is kept for Undetermined
-// only, counted from f.CheckedAt.
+// host is probed again; an Unknown CustomEmoji or Search is kept for
+// Undetermined only, counted from f.CheckedAt. An Unknown EmojiReaction
+// does not expire them: no declaration is a stable, expected answer, and
+// expiring on it would re-ask declaration-less hosts every Undetermined
+// forever. An empty EmojiReaction (a record from before the field) is due
+// once, so old records pick the field up.
 func (p Policy) FeaturesDue(f *Features, now time.Time) bool {
-	if f == nil {
+	if f == nil || f.EmojiReaction == "" {
 		return true
 	}
 	if f.CustomEmoji != Unknown && f.Search != Unknown {

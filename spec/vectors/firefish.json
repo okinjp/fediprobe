@@ -68,6 +68,10 @@
       "custom_emoji": "yes",
       "custom_emoji_endpoint": "POST /api/emojis",
       "search": "no",
+      "emoji_reaction": "yes",
+      "emoji_reaction_sources": [
+        "misskey_api"
+      ],
       "checked_at": "2026-12-06T00:00:00Z"
     },
     "probes": {

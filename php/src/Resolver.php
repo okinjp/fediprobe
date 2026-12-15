@@ -50,7 +50,7 @@ final class Resolver
     /**
      * The host's features (spec section 7), asked once per probe of the
      * host: they are kept with the record until it is probed again. Features
-     * with an unknown among them are kept for the Policy's undetermined
+     * with an unknown customEmoji or search are kept for the Policy's undetermined
      * interval only, and then asked again (Policy::featuresDue).
      *
      * @throws \InvalidArgumentException|NonPublic

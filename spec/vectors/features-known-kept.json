@@ -1,6 +1,6 @@
 {
   "name": "features-known-kept",
-  "description": "features がすべて yes / no なら、次の再 probe まで問い合わせない(確認から 1 日たっていても記録を返す)",
+  "description": "features がすべて yes / no なら、次の再 probe まで問い合わせない(確認から 1 日たっていても記録を返す)。emoji_reaction が unknown(宣言なし)でも期限切れにはならない",
   "options": {
     "features": true
   },
@@ -27,6 +27,7 @@
       "custom_emoji": "yes",
       "custom_emoji_endpoint": "GET /api/v1/custom_emojis",
       "search": "no",
+      "emoji_reaction": "unknown",
       "checked_at": "2026-12-05T00:00:00Z"
     },
     "probes": {
@@ -66,6 +67,7 @@
       "custom_emoji": "yes",
       "custom_emoji_endpoint": "GET /api/v1/custom_emojis",
       "search": "no",
+      "emoji_reaction": "unknown",
       "checked_at": "2026-12-05T00:00:00Z"
     },
     "probes": {

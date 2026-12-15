@@ -75,6 +75,7 @@
       "custom_emoji": "yes",
       "custom_emoji_endpoint": "GET /api/v1/custom_emojis",
       "search": "yes",
+      "emoji_reaction": "unknown",
       "checked_at": "2026-12-06T00:00:00Z"
     },
     "record": {
@@ -93,7 +94,8 @@
     },
     "requests": [
       "GET /api/v1/custom_emojis",
-      "GET /api/v2/instance"
+      "GET /api/v2/instance",
+      "GET /api/v1/instance"
     ]
   }
 }

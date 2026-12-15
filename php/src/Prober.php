@@ -56,10 +56,13 @@ final class Prober
     }
 
     /**
-     * Asks $s->host for its features through $s->api (two requests; none for
-     * a host without a known API) and returns a copy of $s with them. For a
-     * Mastodon host it reads /api/v2/instance, which also fills the info's
-     * mastodon_version / api_versions and can raise the stage.
+     * Asks $s->host for its features through $s->api (two requests, plus
+     * /api/v1/instance for a Mastodon host that has declared emoji
+     * reactions nowhere yet; none for a host without a known API) and
+     * returns a copy of $s with them. For a Mastodon host it reads
+     * /api/v2/instance, which also fills the info's mastodon_version /
+     * api_versions and can raise the stage. Emoji reaction declarations
+     * already in $s->info (NodeInfo metadata) are read without a request.
      *
      * @throws NonPublic
      */
@@ -67,7 +70,7 @@ final class Prober
     {
         $s = $s->copy();
         $this->begin($s->host, $now ?? Time::utc(($this->clock)()));
-        $f = new Features(Server::NO, '', Server::NO, $this->now);
+        $f = new Features(Server::NO, '', Server::NO, Server::NO, [], $this->now);
         $emoji = function (string $method, string $path) use ($f): void {
             $r = $this->request($method, $path, ['body' => $method === 'POST' ? '{}' : null, 'limit' => -1]);
             if ($r['out'] === Server::UNKNOWN) {
@@ -79,6 +82,8 @@ final class Prober
         };
         if ($s->api === Server::API_MISSKEY) {
             $f->search = Server::UNKNOWN;
+            $f->emojiReaction = Server::YES;
+            $f->emojiReactionSources = ['misskey_api', ...self::nodeInfoReactionSources($s->info)];
             $emoji('POST', '/api/emojis');
             if (!$this->stopped) {
                 $r = $this->request('POST', '/api/meta', ['body' => '{}']);
@@ -89,11 +94,14 @@ final class Prober
             }
         } elseif ($s->api === Server::API_MASTODON) {
             $f->search = Server::UNKNOWN;
+            $f->emojiReaction = Server::UNKNOWN;
+            $f->emojiReactionSources = self::nodeInfoReactionSources($s->info);
             $emoji('GET', '/api/v1/custom_emojis');
             if (!$this->stopped) {
                 [$v, $v2] = $this->v2Instance();
                 if ($v === Server::YES) {
                     $f->search = $v2['search'];
+                    $f->emojiReactionSources = [...$f->emojiReactionSources, ...$v2['reaction']];
                     $s->info = self::addV2($s->info, $v2);
                     if ($v2['apiVersion'] > 0) {
                         $s->mastodonApiVersion = $v2['apiVersion'];
@@ -104,6 +112,15 @@ final class Prober
                         $s->mastodonStage = Server::STAGE_API_VERSIONS;
                     }
                 }
+            }
+            // Some hosts declare emoji reactions only in /api/v1/instance
+            // (their v2 instance is missing or silent). Ask it once, and
+            // only while no declaration has been seen anywhere.
+            if (!$this->stopped && $f->emojiReactionSources === []) {
+                $f->emojiReactionSources = $this->v1InstanceReaction();
+            }
+            if ($f->emojiReactionSources !== []) {
+                $f->emojiReaction = Server::YES;
             }
         }
         if ($this->refused) {
@@ -567,7 +584,7 @@ final class Prober
             return [Server::NO, null];
         }
         $m = Json::arr($r['v']);
-        $v = ['version' => Json::clip(Json::str($m['version'] ?? null)), 'apiVersion' => 0, 'apiVersions' => [], 'search' => Server::UNKNOWN];
+        $v = ['version' => Json::clip(Json::str($m['version'] ?? null)), 'apiVersion' => 0, 'apiVersions' => [], 'search' => Server::UNKNOWN, 'reaction' => []];
         $av = Json::arr($m['api_versions'] ?? null);
         if ($av !== null) {
             ksort($av, SORT_STRING);
@@ -587,7 +604,70 @@ final class Prober
         if (is_bool($search['enabled'] ?? null)) {
             $v['search'] = $search['enabled'] ? Server::YES : Server::NO;
         }
+        $v['reaction'] = self::instanceReactionSources($m, 'instance_v2');
         return [Server::YES, $v];
+    }
+
+    /**
+     * Emoji reaction declarations a Mastodon-style instance document may
+     * carry, as source names under $prefix ('instance_v1' / 'instance_v2').
+     * Shapes that do not match are ignored, not read as declarations.
+     *
+     * @param array<string,mixed> $m
+     * @return list<string>
+     */
+    private static function instanceReactionSources(array $m, string $prefix): array
+    {
+        $out = [];
+        if (in_array('emoji_reaction', Json::strs($m['fedibird_capabilities'] ?? null), true)) {
+            $out[] = "$prefix:fedibird_capabilities";
+        }
+        $p = Json::arr($m['pleroma'] ?? null);
+        if ($p !== null) {
+            $feats = [...Json::strs(Json::arr($p['metadata'] ?? null)['features'] ?? null), ...Json::strs($p['features'] ?? null)];
+            foreach (['pleroma_emoji_reactions', 'custom_emoji_reactions', 'pleroma_custom_emoji_reactions'] as $want) {
+                if (in_array($want, $feats, true)) {
+                    $out[] = "$prefix:pleroma_features";
+                    break;
+                }
+            }
+        }
+        if (Json::arr(Json::arr($m['configuration'] ?? null)['emoji_reactions'] ?? null) !== null) {
+            $out[] = "$prefix:configuration_emoji_reactions";
+        }
+        return $out;
+    }
+
+    /**
+     * Emoji reaction declarations in the NodeInfo metadata already in $info
+     * (no request). Self-reported; here it only ever adds a source.
+     *
+     * @return list<string>
+     */
+    private static function nodeInfoReactionSources(?Info $info): array
+    {
+        $feats = Json::strs(Json::arr($info?->metadata)['features'] ?? null);
+        $out = [];
+        foreach (['emoji_reaction', 'pleroma_emoji_reactions', 'custom_emoji_reactions'] as $want) {
+            if (in_array($want, $feats, true)) {
+                $out[] = "nodeinfo_features:$want";
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * GET /api/v1/instance, read only for its emoji reaction declarations.
+     *
+     * @return list<string>
+     */
+    private function v1InstanceReaction(): array
+    {
+        $r = $this->request('GET', '/api/v1/instance', []);
+        if ($r['out'] !== '' || $r['st'] !== 200 || !$r['v'] instanceof \stdClass) {
+            return [];
+        }
+        return self::instanceReactionSources(Json::arr($r['v']), 'instance_v1');
     }
 
     /** IndieAuth (spec section 4): the home page's head, Link headers first. */
