@@ -11,7 +11,10 @@ import (
 // unprobedListed is how many unprobed unknown names report.md lists.
 const unprobedListed = 100
 
-// Write puts report.json, report.md and vectors-draft/ in dir.
+// Write puts report.json, report.md, summary.md, state.json and
+// vectors-draft/ in dir. state.json is the queue state for the next
+// run (metadata only, see state.go); summary.md is the short form the
+// CI step summary shows.
 func Write(dir string, r Result) error {
 	if err := os.MkdirAll(filepath.Join(dir, "vectors-draft"), 0o755); err != nil {
 		return err
@@ -20,6 +23,12 @@ func Write(dir string, r Result) error {
 		return err
 	}
 	if err := os.WriteFile(filepath.Join(dir, "report.md"), []byte(Markdown(r.Report)), 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "summary.md"), []byte(SummaryMarkdown(r.Report)), 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), r.State.Bytes(), 0o644); err != nil {
 		return err
 	}
 	names := make([]string, 0, len(r.Drafts))
@@ -78,27 +87,54 @@ func verdict(h Host) string {
 	return v
 }
 
-// nameCell is the names of u, marked when it is a recheck.
+// nameCell is the names of u, marked when it is a recheck or its
+// probe stopped partway.
 func nameCell(u UnknownName) string {
 	s := strings.Join(u.Names, ", ")
 	if u.Recheck {
 		s += "(再確認)"
 	}
+	if u.Partial {
+		s += "(一部のみ)"
+	}
 	return s
 }
 
-// Markdown is report.md.
-func Markdown(r Report) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "# fediprobe-discover %s\n\n", r.GeneratedAt)
-	fmt.Fprintf(&b, "- FediDB: %d 実装", r.Sources.FediDB.Software)
-	if r.Sources.FediDB.URL == "" {
-		b.WriteString("(使わない)")
+// countLine renders a count map as "reason n、reason n" in key order.
+func countLine(m map[string]int) string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
 	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s %d", k, m[k]))
+	}
+	return strings.Join(parts, "、")
+}
+
+// SummaryMarkdown is the short summary: the head of report.md and the
+// CI step summary share it.
+func SummaryMarkdown(r Report) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "## fediprobe-discover %s\n\n", r.GeneratedAt)
+	fmt.Fprintf(&b, "- 未知 %d 実装、走査 %d 実装、probe %d 実装 / %d ホスト", r.Summary.Unknown, r.Summary.Scanned, r.Summary.ProbedNames, r.Summary.ProbedHosts)
+	if r.Summary.Partial > 0 {
+		fmt.Fprintf(&b, "(うち一部のみ %d 実装)", r.Summary.Partial)
+	}
+	b.WriteString("\n")
+	if len(r.Summary.Skipped) > 0 {
+		fmt.Fprintf(&b, "- probe しなかった理由: %s\n", countLine(r.Summary.Skipped))
+	}
+	if len(r.Summary.Verdicts) > 0 {
+		fmt.Fprintf(&b, "- 判定の内訳(ホスト単位): %s\n", countLine(r.Summary.Verdicts))
+	}
+	fmt.Fprintf(&b, "- FediDB: %d 実装、候補取得 %d リクエスト", r.Sources.FediDB.Software, r.Sources.FediDB.Requests)
 	if r.Sources.FediDB.Error != "" {
 		fmt.Fprintf(&b, "、エラー: %s", r.Sources.FediDB.Error)
 	}
-	fmt.Fprintf(&b, "\n- Misskey(%s): %d インスタンス(%d ページ", cell(r.Sources.Misskey.URL), r.Sources.Misskey.Instances, r.Sources.Misskey.Pages)
+	fmt.Fprintf(&b, "\n- Misskey: %d インスタンス(%d ページ", r.Sources.Misskey.Instances, r.Sources.Misskey.Pages)
 	if r.Sources.Misskey.Partial {
 		b.WriteString("、上限で打ち切り")
 	}
@@ -106,13 +142,37 @@ func Markdown(r Report) string {
 	if r.Sources.Misskey.Error != "" {
 		fmt.Fprintf(&b, "、エラー: %s", r.Sources.Misskey.Error)
 	}
+	b.WriteString("\n")
+	if r.StateError != "" {
+		fmt.Fprintf(&b, "- 前回の状態を読めなかったため、後回しなしで実行した: %s\n", r.StateError)
+	}
+	for _, u := range r.Unknown {
+		if u.UndeterminedAttempts >= 2 {
+			fmt.Fprintf(&b, "- 未判定が %d 回続いている: %s(自動では checked にしない。人の判断待ち)\n",
+				u.UndeterminedAttempts, strings.Join(u.Names, ", "))
+		}
+	}
+	return b.String()
+}
+
+// Markdown is report.md.
+func Markdown(r Report) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# fediprobe-discover %s\n\n", r.GeneratedAt)
+	b.WriteString(SummaryMarkdown(r))
 	unprobed := 0
 	for _, u := range r.Unknown {
 		if len(u.Hosts) == 0 {
 			unprobed++
 		}
 	}
-	fmt.Fprintf(&b, "\n- 実装名 %d(既知の名前・別名 %d 件と照合)、未知 %d、probe したホスト %d\n", r.Names, r.KnownNames, len(r.Unknown), r.Probed)
+	fmt.Fprintf(&b, "- 実装名 %d(既知の名前・別名 %d 件と照合)\n", r.Names, r.KnownNames)
+	if r.Sources.FediDB.URL == "" {
+		b.WriteString("- FediDB は使わない\n")
+	}
+	if r.Sources.Misskey.URL != "" {
+		fmt.Fprintf(&b, "- Misskey ソース: %s\n", cell(r.Sources.Misskey.URL))
+	}
 	if names, _ := r.Options["names"].([]string); len(names) > 0 {
 		fmt.Fprintf(&b, "- 名前を指定した実行: %s(既知かどうかに関わらず対象)\n", strings.Join(names, ", "))
 	}
@@ -163,6 +223,9 @@ func Markdown(r Report) string {
 			}
 			n++
 			why := u.Skipped
+			if u.DeferredUntil != "" {
+				why += "(" + u.DeferredUntil + " まで後回し)"
+			}
 			if len(u.Excluded) > 0 {
 				keys := make([]string, 0, len(u.Excluded))
 				for k := range u.Excluded {

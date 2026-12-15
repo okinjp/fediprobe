@@ -51,6 +51,24 @@ type Config struct {
 	BodyLimit    int           // bytes of each body kept in a draft
 	UserAgent    string
 
+	// State is the previous run's queue state (see state.go); nil is a
+	// first run. Names still inside their deferral are reported as
+	// Skipped "deferred" and not probed or scanned for candidates, so
+	// the queue advances past names whose adoption is still pending.
+	// A named run (Names set) ignores deferral: the names were asked
+	// for explicitly.
+	State *State
+	// StateError is why the previous state could not be read, when the
+	// caller fell back to no state. It is copied into the report so
+	// the fallback is visible instead of silent.
+	StateError string
+	// Deferral durations by state class. Zero takes the Default*
+	// value; a negative duration disables deferral for that class.
+	DeferProbed       time.Duration
+	DeferPartial      time.Duration
+	DeferUndetermined time.Duration
+	DeferNoCandidate  time.Duration
+
 	// Base is the transport under the pacing and recording; nil uses the
 	// core's (fediprobe.New: non-public addresses refused, no proxy).
 	// Tests set it with AllowPrivate.
@@ -71,7 +89,29 @@ type Report struct {
 	Names       int            `json:"names"`             // distinct software names collected
 	Unknown     []UnknownName  `json:"unknown"`
 	Probed      int            `json:"probed_hosts"`
-	Errors      []string       `json:"errors,omitempty"`
+	// Scanned is how many unknown names the probe loop examined
+	// (probed, deferred, without a candidate, or stopped by a source
+	// error). Names past the host limit are not scanned, so this is
+	// the number the candidate lookups were spent on.
+	Scanned int `json:"scanned_names"`
+	// Summary counts the run by outcome; see Summary.
+	Summary    Summary  `json:"summary"`
+	StateError string   `json:"state_error,omitempty"`
+	Errors     []string `json:"errors,omitempty"`
+}
+
+// Summary counts one run by outcome, for report.md and the CI step
+// summary. Skipped is by UnknownName.Skipped reason; Verdicts is per
+// probed host (an API name, a sign-in method, "none", "undetermined"
+// or "error").
+type Summary struct {
+	Unknown     int            `json:"unknown"`
+	ProbedNames int            `json:"probed_names"`
+	ProbedHosts int            `json:"probed_hosts"`
+	Partial     int            `json:"partial_names,omitempty"`
+	Scanned     int            `json:"scanned_names"`
+	Skipped     map[string]int `json:"skipped,omitempty"`
+	Verdicts    map[string]int `json:"verdicts,omitempty"`
 }
 
 // Sources says what each source gave.
@@ -104,7 +144,22 @@ type UnknownName struct {
 	FediDBUsers     int64    `json:"fedidb_users,omitempty"`
 	MisskeyHosts    int      `json:"misskey_hosts,omitempty"`
 	Recheck         bool     `json:"recheck,omitempty"` // a known name whose check is old
-	Skipped         string   `json:"skipped,omitempty"` // why no host was probed
+	// Skipped is why no host was probed: "host limit", "deferred",
+	// "no recent, responding host", "source error", "canceled" or
+	// "not in sources".
+	Skipped string `json:"skipped,omitempty"`
+	// Partial: probing started but stopped (host limit or cancel)
+	// before every picked host was probed.
+	Partial bool `json:"partial,omitempty"`
+	// DeferredUntil, with Skipped "deferred", is when the name
+	// becomes a candidate again (RFC 3339, UTC).
+	DeferredUntil string `json:"deferred_until,omitempty"`
+	// StateClass is the queue-state class the name carried into this
+	// run, when it had one.
+	StateClass string `json:"state_class,omitempty"`
+	// UndeterminedAttempts is the consecutive all-undetermined run
+	// count from the queue state, after this run.
+	UndeterminedAttempts int `json:"undetermined_attempts,omitempty"`
 	// Excluded counts the hosts not used as candidates, by reason
 	// (not_responding, suspended, stale, no_last_seen, not_a_host).
 	Excluded map[string]int `json:"excluded,omitempty"`
@@ -144,16 +199,21 @@ type run struct {
 	drafts       map[string][]byte
 }
 
-// Result is a finished run: the report and the draft files by name.
+// Result is a finished run: the report, the draft files by name and
+// the queue state to carry into the next run.
 type Result struct {
 	Report Report
 	Drafts map[string][]byte // file name in vectors-draft/ → content
+	State  State
 }
 
 type nameEntry struct {
 	UnknownName
 	fedidb     *fedidbSoftware
 	candidates map[string]*candidate
+	// prev is the queue-state entry this name carried into the run.
+	prev     *StateEntry
+	deferred time.Time // when it becomes a candidate again; zero: now
 }
 
 // Run collects, compares and probes. A failing source is reported and the
@@ -167,6 +227,22 @@ func Run(ctx context.Context, cfg Config) Result {
 	}
 	if cfg.PerName <= 0 {
 		cfg.PerName = 3
+	}
+	// Deferral durations: zero takes the default, negative disables.
+	for _, f := range []struct {
+		p   *time.Duration
+		def time.Duration
+	}{
+		{&cfg.DeferProbed, DefaultDeferProbed},
+		{&cfg.DeferPartial, DefaultDeferPartial},
+		{&cfg.DeferUndetermined, DefaultDeferUndetermined},
+		{&cfg.DeferNoCandidate, DefaultDeferNoCandidate},
+	} {
+		if *f.p == 0 {
+			*f.p = f.def
+		} else if *f.p < 0 {
+			*f.p = 0
+		}
 	}
 	now := time.Now
 	if cfg.Now != nil {
@@ -196,10 +272,14 @@ func Run(ctx context.Context, cfg Config) Result {
 				"misskey_pages": cfg.MisskeyPages, "max_hosts": cfg.MaxHosts, "per_name": cfg.PerName,
 				"recent": cfg.Recent.String(), "interval": cfg.Interval.String(), "timeout": cfg.Timeout.String(),
 				"body_limit": cfg.BodyLimit, "names": cfg.Names, "also_mastodon": cfg.AlsoMastodon,
+				"defer_probed": cfg.DeferProbed.String(), "defer_partial": cfg.DeferPartial.String(),
+				"defer_undetermined": cfg.DeferUndetermined.String(), "defer_no_candidate": cfg.DeferNoCandidate.String(),
+				"state_entries": stateEntries(cfg.State),
 			},
 			Sources:    Sources{FediDB: SourceFediDB{URL: cfg.FediDB}, Misskey: SourceMisskey{URL: cfg.Misskey}},
 			KnownNames: len(cfg.Known),
 			Recheck:    cfg.Recheck,
+			StateError: cfg.StateError,
 		},
 	}
 	known := map[string]bool{}
@@ -364,13 +444,37 @@ func Run(ctx context.Context, cfg Config) Result {
 		}
 	}
 
-	// 2. order the unknown names: most hosts first (FediDB instances +
-	// hosts the Misskey server knows), then name.
+	// Attach the previous queue state. A name still inside its
+	// deferral is not probed or scanned this run, so the queue moves
+	// past names whose adoption is pending; after the deferral it is
+	// a candidate again. A named run ignores deferral.
+	prevState := map[string]*StateEntry{}
+	if cfg.State != nil {
+		for i := range cfg.State.Entries {
+			prevState[cfg.State.Entries[i].Key] = &cfg.State.Entries[i]
+		}
+	}
+	for _, e := range names {
+		if p := prevState[e.Key]; p != nil {
+			e.prev = p
+			e.StateClass = p.Class
+			if len(only) == 0 {
+				e.deferred = d.deferredUntil(*p, now())
+			}
+		}
+	}
+
+	// 2. order the unknown names: candidates now first, deferred
+	// names after them; within each, most hosts first (FediDB
+	// instances + hosts the Misskey server knows), then name.
 	list := make([]*nameEntry, 0, len(names))
 	for _, e := range names {
 		list = append(list, e)
 	}
 	sort.Slice(list, func(i, j int) bool {
+		if di, dj := !list[i].deferred.IsZero(), !list[j].deferred.IsZero(); di != dj {
+			return dj
+		}
 		a, b := list[i].FediDBInstances+int64(list[i].MisskeyHosts), list[j].FediDBInstances+int64(list[j].MisskeyHosts)
 		if a != b {
 			return a > b
@@ -381,39 +485,66 @@ func Run(ctx context.Context, cfg Config) Result {
 	// 3. probe up to PerName hosts of each, MaxHosts in all
 	fedidbOK := d.report.Sources.FediDB.Error == ""
 	for _, e := range list {
-		if ctx.Err() != nil {
-			e.Skipped = "canceled"
+		if e.Skipped != "" {
 			continue
 		}
-		if e.Skipped != "" {
+		if !e.deferred.IsZero() {
+			// Not scanned either: repeating the source candidate
+			// lookups for a deferred name is the cost deferral
+			// exists to save.
+			e.Skipped = "deferred"
+			e.DeferredUntil = e.deferred.UTC().Format(time.RFC3339)
+			d.report.Scanned++
+			continue
+		}
+		if ctx.Err() != nil {
+			e.Skipped = "canceled"
 			continue
 		}
 		if d.report.Probed >= cfg.MaxHosts {
 			e.Skipped = "host limit"
 			continue
 		}
-		if e.fedidb != nil && fedidbOK {
-			cs, err := d.fedidbCandidates(ctx, *e.fedidb)
-			for _, c := range cs {
-				addCandidate(e, c)
-			}
-			if err != nil {
-				var st *errStop
-				if errors.As(err, &st) {
-					// an error answer (429, 5xx, a refused parameter) would
-					// repeat for every name: stop asking FediDB in this run
-					fedidbOK = false
+		d.report.Scanned++
+		sourceErr := false
+		if e.fedidb != nil {
+			if fedidbOK {
+				cs, notHosts, err := d.fedidbCandidates(ctx, *e.fedidb)
+				for _, c := range cs {
+					addCandidate(e, c)
 				}
-				d.sourceError(&d.report.Sources.FediDB.Error, "fedidb", err)
+				for i := 0; i < notHosts; i++ {
+					exclude(e, "not_a_host")
+				}
+				if err != nil {
+					sourceErr = true
+					var st *errStop
+					if errors.As(err, &st) {
+						// an error answer (429, 5xx, a refused parameter) would
+						// repeat for every name: stop asking FediDB in this run
+						fedidbOK = false
+					}
+					d.sourceError(&d.report.Sources.FediDB.Error, "fedidb", err)
+				}
+			} else {
+				// FediDB already stopped this run, so this name's
+				// candidates could not be read. That is not the
+				// same as having no candidate host.
+				sourceErr = true
 			}
 		}
 		picked := d.pick(e)
 		if len(picked) == 0 {
-			e.Skipped = "no recent, responding host"
+			if sourceErr {
+				e.Skipped = "source error"
+			} else {
+				e.Skipped = "no recent, responding host"
+			}
 			continue
 		}
 		for _, c := range picked {
 			if d.report.Probed >= cfg.MaxHosts || ctx.Err() != nil {
+				e.Partial = true
 				break
 			}
 			e.Hosts = append(e.Hosts, d.probe(ctx, e, c))
@@ -423,7 +554,120 @@ func Run(ctx context.Context, cfg Config) Result {
 	for _, e := range list {
 		d.report.Unknown = append(d.report.Unknown, e.UnknownName)
 	}
-	return Result{Report: *d.report, Drafts: d.drafts}
+	state := d.nextState(list, prevState, known, now())
+	// The report's undetermined attempt counts come from the new
+	// state, so a name that needs a person's call is visible there.
+	byKey := map[string]StateEntry{}
+	for _, se := range state.Entries {
+		byKey[se.Key] = se
+	}
+	for i := range d.report.Unknown {
+		if se, ok := byKey[d.report.Unknown[i].Key]; ok {
+			d.report.Unknown[i].UndeterminedAttempts = se.UndeterminedAttempts
+		}
+	}
+	d.report.Summary = summarize(*d.report)
+	return Result{Report: *d.report, Drafts: d.drafts, State: state}
+}
+
+// nextState merges this run's outcomes into the previous queue state.
+// Names registered in known.json since the last run drop out (their
+// adoption finished). Names a source did not list this run keep their
+// entry unchanged, so a source failure does not erase the queue. A
+// name stopped by a source error keeps its previous class: not being
+// scanned is not evidence about its hosts.
+func (d *run) nextState(list []*nameEntry, prev map[string]*StateEntry, known map[string]bool, now time.Time) State {
+	nowS := now.UTC().Format(time.RFC3339)
+	out := map[string]StateEntry{}
+	for key, p := range prev {
+		if known[key] {
+			continue
+		}
+		out[key] = *p
+	}
+	for _, e := range list {
+		se := StateEntry{Key: e.Key, Class: StateSeen, FirstSeen: nowS}
+		if e.prev != nil {
+			se = *e.prev
+		}
+		if len(e.Names) > 0 {
+			se.Name = e.Names[0]
+		}
+		if se.FirstSeen == "" {
+			se.FirstSeen = nowS
+		}
+		se.LastSeen = nowS
+		switch {
+		case len(e.Hosts) > 0:
+			se.Verdict = verdictClass(e.Hosts)
+			se.Hosts = len(e.Hosts)
+			se.LastProbedAt = nowS
+			se.LastAttemptAt = nowS
+			switch {
+			case se.Verdict == "undetermined":
+				se.Class = StateUndetermined
+				se.UndeterminedAttempts++
+			case e.Partial:
+				se.Class = StatePartial
+				se.UndeterminedAttempts = 0
+			default:
+				se.Class = StateProbed
+				se.UndeterminedAttempts = 0
+			}
+		case e.Skipped == "no recent, responding host":
+			se.Class = StateNoCandidate
+			se.LastAttemptAt = nowS
+		case e.Skipped == "deferred" || e.Skipped == "source error" ||
+			e.Skipped == "host limit" || e.Skipped == "canceled" ||
+			e.Skipped == "not in sources":
+			// No new evidence: keep the previous class and times.
+			// A name with no previous entry stays "seen".
+		}
+		se.DeferredUntil = ""
+		if until := d.deferredUntil(se, now); !until.IsZero() {
+			se.DeferredUntil = until.UTC().Format(time.RFC3339)
+		}
+		out[e.Key] = se
+	}
+	state := State{Schema: 1, GeneratedAt: nowS}
+	for _, se := range out {
+		state.Entries = append(state.Entries, se)
+	}
+	sort.Slice(state.Entries, func(i, j int) bool { return state.Entries[i].Key < state.Entries[j].Key })
+	return state
+}
+
+// summarize counts a finished report by outcome.
+func summarize(r Report) Summary {
+	s := Summary{
+		Unknown: len(r.Unknown), ProbedHosts: r.Probed, Scanned: r.Scanned,
+		Skipped: map[string]int{}, Verdicts: map[string]int{},
+	}
+	for _, u := range r.Unknown {
+		if len(u.Hosts) > 0 {
+			s.ProbedNames++
+		}
+		if u.Partial {
+			s.Partial++
+		}
+		if u.Skipped != "" {
+			s.Skipped[u.Skipped]++
+		}
+		for _, h := range u.Hosts {
+			s.Verdicts[verdictClass([]Host{h})]++
+			if h.Error != "" {
+				s.Verdicts["undetermined"]--
+				s.Verdicts["error"]++
+			}
+		}
+	}
+	if len(s.Skipped) == 0 {
+		s.Skipped = nil
+	}
+	if len(s.Verdicts) == 0 {
+		s.Verdicts = nil
+	}
+	return s
 }
 
 func (d *run) sourceError(field *string, source string, err error) {

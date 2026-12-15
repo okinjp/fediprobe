@@ -123,10 +123,12 @@ fediprobe -cache servers.json -stats         # 実装名 × API ごとのホス�
 
 1. 実装名を集める: FediDB(`api.fedidb.org/v1/software`)と、Misskey サーバーの `POST /api/federation/instances`(`-misskey` で指定、認証なし、100 件ずつ全ページ)
 2. [discover/known.json](discover/known.json)(spec/vectors・SURVEY・探索コマンドで扱った実装)と照合する。名前と別名(`aliases`)のどちらも既知として扱う。比較は小文字・英数字だけ(`Iceshrimp.NET` = `iceshrimp-net`)。確認済みの名前の再確認は下記
-3. 未知の実装ごとに、FediDB と Misskey の両方から代表ホストを最大 3 台選ぶ(別の登録可能ドメイン、応答停止・停止中・ブロックでない、30 日以内に通信があるもの、新しい順)。ホストの多い実装から順に、全体で 30 ホストまで、コアの `Prober` で NodeInfo 込みで probe する
+3. 未知の実装ごとに、FediDB と Misskey の両方から代表ホストを最大 3 台選ぶ(別の登録可能ドメイン、応答停止・停止中・ブロックでない、30 日以内に通信があるもの、新しい順)。ホストの多い実装から順に、全体で 30 ホストまで、コアの `Prober` で NodeInfo 込みで probe する。前回のキュー状態(下記)で後回し中の実装は、候補ホストの取得も含めてその回は対象にしない
 4. `-out`(既定 `discover-out/`)に書く:
-   - `report.json`: 実行日時(UTC)、各ソースの件数とエラー、未知の実装一覧(FediDB のインスタンス数・Misskey のホスト数)、各ホストの判定(`Server` の形)
-   - `report.md`: 人が読む要約
+   - `report.json`: 実行日時(UTC)、各ソースの件数とエラー、未知の実装一覧(FediDB のインスタンス数・Misskey のホスト数)、probe しなかった理由(`host limit` / `deferred` / `no recent, responding host` / `source error` / `canceled` / `not in sources`)、一部だけ probe した実装の `partial`、各ホストの判定(`Server` の形)、理由別・判定別の集計(`summary`)
+   - `report.md`: 人が読む要約。冒頭に未知数・走査した実装数・理由別集計・判定の内訳
+   - `summary.md`: CI の Step Summary に出す短い要約
+   - `state.json`: 次回へ引き継ぐキュー状態(下記)。メタデータだけ
    - `vectors-draft/*.json`: probe 中に受けた応答(ステータス・Content-Type・本文 64 KiB まで・Location・Link 等)を spec/vectors と同じ形にした下書き。`expect` は実際の判定。手元で再生して同じ判定になるかも確かめ、`report.json` の `replay` に書く。**自動では spec/vectors に足さない**。人が見て、名前・説明・本文を整えて移し、known.json にも登録する
 
 ### known.json と再確認
@@ -140,7 +142,23 @@ fediprobe -cache servers.json -stats         # 実装名 × API ごとのホス�
 
 `checked` を期限付きにするのは、実装が後から Mastodon API などを足すことがあるため。再確認の候補はレポートで「(再確認)」と示す(`report.json` の `recheck`)。確かめ直したら `checked_at` を更新するか、ベクタを足して `vector` にする。新しい実装を調べたら、ベクタを足したものは `vector`、足さなかったものは `checked` で登録する。
 
-ソースが失敗しても取れた分で続け、レポートにエラーを書く。
+ソースが失敗しても取れた分で続け、レポートにエラーを書く。FediDB がエラーで止まった後に候補ホストを読めなかった実装は、候補が無いのと区別して `source error` と記録する。
+
+### キュー状態(state.json)と後回し
+
+採用作業(下書きの目視・ベクタ整形・known.json 登録)が滞ってもキューが進むよう、実行の状態を次回へ引き継ぐ。`-state` で前回の `state.json` を読み、今回の状態を `-out/state.json`(と `-state-out` で指定した場所)に書く。状態に入るのは実装名キー・分類・日時・判定分類・台数だけのメタデータで、応答本文・下書き・ホスト名は含めない。
+
+| 分類 | 意味 | 後回し |
+|---|---|---|
+| `probed` | probe 済みで判定が付いたが、known.json 未登録 | `-defer-probed`(既定 28 日) |
+| `partial` | ホスト上限などで一部だけ probe した | `-defer-partial`(既定 7 日) |
+| `undetermined` | 全ホスト未判定。自動で checked にはしない | `-defer-undetermined`(既定 14 日)後に再 probe。連続回数を数え、2 回以上はレポートで人の判断待ちとして示す |
+| `no_candidate` | 候補ホストが無かった | `-defer-no-candidate`(既定 14 日) |
+| `seen` | ソースに出たが未走査(ホスト上限の後ろなど) | しない |
+
+後回しの期間が過ぎれば再び候補に戻るので、登録を忘れても失われずに表面化する。known.json に登録された実装は状態から外れる。ソースに出なかった実装の状態はそのまま残す(ソース障害でキューを消さない)。`source error` で走査できなかった実装は分類を変えない(走査できていないことは、その実装についての証拠ではないため)。
+
+後回しの日数は再設計時の出発点で、実測で決めた値ではない。初回 CI の分布を見て調整する。負の期間を指定するとその分類の後回しを止める。`-state` のファイルが無ければ初回として、読めなければ後回しなしで実行し、理由をレポートに書く(壊れた状態で探索自体を止めない)。`-names` を付けた実行は明示の指定なので後回しを無視する。
 
 ```sh
 go run ./cmd/fediprobe-discover -out discover-out
@@ -169,12 +187,29 @@ go run ./cmd/fediprobe-discover -names yojo-art,letter -also-mastodon  # 名前�
 | `-body-limit` | `65536` | 下書きに残す本文のバイト数 |
 | `-names` | 空(未知の名前すべて) | カンマ区切りの実装名。これだけを候補にする(known.json に入っていても対象) |
 | `-also-mastodon` | 無効 | Misskey でサインインが見つかったホストの Mastodon 側も probe し、secondary に記録する |
+| `-state` | 空 | 前回のキュー状態ファイル。無ければ初回、読めなければ後回しなしで続行 |
+| `-state-out` | 空 | 新しいキュー状態をここにも書く(既定は `<out>/state.json` のみ) |
+| `-defer-probed` | `672h`(28 日) | probe 済み未登録の実装を後回しする期間(負で無効) |
+| `-defer-partial` | `168h`(7 日) | 一部だけ probe した実装を後回しする期間(負で無効) |
+| `-defer-undetermined` | `336h`(14 日) | 全ホスト未判定の実装を再 probe するまでの期間(負で無効) |
+| `-defer-no-candidate` | `336h`(14 日) | 候補ホストが無かった実装を後回しする期間(負で無効) |
 
 配慮はコアと同じ: リクエストは 1 本ずつ、ソースへの問い合わせも probe も合わせて 1 秒に 1 本まで、UA は `fediprobe-survey/0.1 (+https://github.com/okinjp/fediprobe)`、非公開アドレスは拒否、リダイレクトは追わない、probe は 429・5xx で打ち切る(コアの `Prober` のまま。Mastodon のアプリ登録先は probe しない)。FediDB がエラー(429・5xx・パラメータの拒否など)を返したら、その回はそれ以上 FediDB に問い合わせない。接続するのはソースが返したホストと URL だけ(FediDB の `details_url`・`links.next` は FediDB と同じホストのときだけ使う)。
 
 ### CI での定期実行
 
-`.gitlab-ci.yml` の `discover` ジョブは、スケジュール実行のパイプラインでだけ走る(`check`・`check-php` はスケジュールでは走らない)。自前 runner(タグ `amd`)で動く。設定は GitLab の **Build → Pipeline schedules → New schedule** で、間隔を週 1 回(例: `0 3 * * 1`、タイムゾーン Asia/Tokyo)、Target branch を `main` にして保存する。結果はそのパイプラインの `discover` ジョブの **Job artifacts → Browse** で `discover-out/report.md` を開く(30 日保存。失敗しても残る)。下書きの採用と MR は人が行う。
+GitHub Actions の `.github/workflows/discover.yml` が週 1 回、月曜 03:00 UTC(12:00 JST)に走る。手動実行(`workflow_dispatch`)もできる。同時実行は `concurrency` で直列化し、状態ブランチで競合しないようにしてある。
+
+実行の流れ:
+
+1. 専用ブランチ `discover-state` から前回のキュー状態(`state.json`)を取得する。ブランチが無ければ初回として続行する
+2. `fediprobe-discover -misskey https://mi.okin-jp.net -out discover-out` を状態付きで実行する。打ち切り(SIGTERM を含む)でも、そこまでのレポートを書く
+3. 要約を Step Summary に出し、`discover-out/` を artifact として保存する(30 日保存。失敗しても残る)。結果は Actions の実行ページの Summary と artifact の `report.md` で読む
+4. 新しい状態を `discover-state` ブランチへコミットして push する(`scripts/discover-state.sh`)。このブランチは main と履歴を共有しない orphan で、`state.json` と説明の `README.md` だけを持つ。コミット対象はこの 2 ファイルだけに限定し、既存ブランチが想定と違う形なら上書きせずに失敗する。force push はしない
+
+状態 push のためにジョブだけ `contents: write` を持つ。状態 push が失敗したらジョブを失敗として表面化させる(レポートと artifact はその前に保存済みなので失われない)。状態を黙って失うと毎週同じ実装を再 probe することになるため、失敗を見える形にする。状態を捨ててやり直すときは `discover-state` ブランチを削除すれば、次回 CI が作り直す。
+
+下書きの採用と known.json への登録は人が行う。登録が滞っても、probe 済みの実装は後回し期間のあいだ対象から外れるのでキューは進み、期間が過ぎれば再び候補に戻る。
 
 ## 実測(2026-12-06)
 

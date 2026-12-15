@@ -139,22 +139,24 @@ const (
 )
 
 // fedidbCandidates reads the servers of one software from its details_url
-// (+ "/servers"), following links.next on the same host.
-func (d *run) fedidbCandidates(ctx context.Context, s fedidbSoftware) ([]candidate, error) {
+// (+ "/servers"), following links.next on the same host. notHosts counts
+// the listed domains that are not usable host names, so the report can
+// count them as excluded the same way the Misskey side does.
+func (d *run) fedidbCandidates(ctx context.Context, s fedidbSoftware) (out []candidate, notHosts int, err error) {
 	if !sameHost(d.cfg.FediDB, s.DetailsURL) {
-		return nil, fmt.Errorf("fedidb: details_url %q is not on %s", s.DetailsURL, d.cfg.FediDB)
+		return nil, 0, fmt.Errorf("fedidb: details_url %q is not on %s", s.DetailsURL, d.cfg.FediDB)
 	}
 	next := fmt.Sprintf("%s/servers?limit=%d", strings.TrimRight(s.DetailsURL, "/"), fedidbServerLimit)
-	var out []candidate
 	for page := 0; page < fedidbServerPages && next != ""; page++ {
 		var r fedidbServers
 		d.report.Sources.FediDB.Requests++
 		if err := d.getJSON(ctx, http.MethodGet, next, nil, &r); err != nil {
-			return out, err
+			return out, notHosts, err
 		}
 		for _, x := range r.Data {
 			h, err := fediprobe.NormalizeHost(x.Domain)
 			if err != nil || h != strings.ToLower(x.Domain) {
+				notHosts++
 				continue
 			}
 			t, _ := time.Parse(time.RFC3339Nano, x.LastSeenAt)
@@ -168,7 +170,7 @@ func (d *run) fedidbCandidates(ctx context.Context, s fedidbSoftware) ([]candida
 			break
 		}
 	}
-	return out, nil
+	return out, notHosts, nil
 }
 
 // --- Misskey federation/instances ---------------------------------------
