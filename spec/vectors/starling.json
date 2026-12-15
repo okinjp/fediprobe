@@ -1,0 +1,101 @@
+{
+  "name": "starling",
+  "description": "starling 0.0.6(2026-12-15 の実測、探索コマンド): Misskey パスは 404 JSON、HTL 401 JSON、メタデータは 404 JSON、v2 instance は版が「4.6.0-compatible+starling-0.0.6」(括弧の compatible 形式ではない)で api_versions.mastodon 9。段階 v2、慣例のエンドポイント。3 台とも同じ。v2 instance の連絡先(メール・管理者アカウント)・説明・アイコン・サムネイル・VAPID 鍵・URL 群・実装固有の configuration と、NodeInfo の metadata(サーバー名・説明)は削った",
+  "options": {
+    "nodeinfo": true
+  },
+  "responses": {
+    "GET /.well-known/nodeinfo": {
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"links\":[{\"rel\":\"http://nodeinfo.diaspora.software/ns/schema/2.0\",\"href\":\"https://{host}/nodeinfo/2.0\"}]}"
+    },
+    "GET /.well-known/oauth-authorization-server": {
+      "status": 404,
+      "content_type": "application/json",
+      "body": "{\"error\":\"Not Found\"}"
+    },
+    "GET /api/v1/timelines/home": {
+      "status": 401,
+      "content_type": "application/json",
+      "body": "{\"error\":\"Unauthorized\"}"
+    },
+    "GET /api/v2/instance": {
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"uri\":\"{host}\",\"domain\":\"{host}\",\"title\":\"Starling\",\"version\":\"4.6.0-compatible+starling-0.0.6\",\"source_url\":\"https://github.com/dfaria-eu/Starling\",\"usage\":{\"users\":{\"active_month\":0}},\"languages\":[\"en\"],\"api_versions\":{\"mastodon\":9},\"configuration\":{\"statuses\":{\"max_characters\":10000,\"max_media_attachments\":4,\"characters_reserved_per_url\":23},\"media_attachments\":{\"supported_mime_types\":[\"image/jpeg\",\"image/png\",\"image/gif\",\"image/webp\",\"image/avif\",\"image/heic\",\"image/heif\",\"video/mp4\",\"video/webm\",\"video/quicktime\"],\"image_size_limit\":31457280,\"video_size_limit\":31457280,\"description_limit\":1500,\"image_matrix_limit\":16777216,\"video_frame_rate_limit\":60,\"video_matrix_limit\":2304000},\"polls\":{\"max_options\":4,\"max_characters_per_option\":50,\"min_expiration\":300,\"max_expiration\":2629746},\"accounts\":{\"max_featured_tags\":10,\"max_pinned_statuses\":20},\"quotes\":{\"enabled\":true},\"limited_federation\":false,\"sso_enabled\":false,\"translation\":{\"enabled\":false}},\"registrations\":{\"enabled\":false,\"approval_required\":false,\"message\":null,\"min_age\":null,\"reason_required\":false},\"rules\":[]}"
+    },
+    "GET /nodeinfo/2.0": {
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"version\":\"2.0\",\"software\":{\"name\":\"starling\",\"version\":\"0.0.6\"},\"protocols\":[\"activitypub\"],\"services\":{\"inbound\":[],\"outbound\":[]},\"usage\":{\"users\":{\"total\":1,\"activeMonth\":0,\"activeHalfyear\":1},\"localPosts\":16},\"openRegistrations\":false}"
+    },
+    "POST /api/notes/timeline": {
+      "status": 404,
+      "content_type": "application/json",
+      "body": "{\"error\":\"Not Found\"}"
+    }
+  },
+  "default": {
+    "status": 404,
+    "content_type": "text/html; charset=utf-8",
+    "body": "<!DOCTYPE html><html></html>"
+  },
+  "expect": {
+    "api": "mastodon",
+    "auth": "mastodon-oauth",
+    "oauth_metadata": false,
+    "pkce_s256": false,
+    "undetermined": false,
+    "reason": "",
+    "mastodon_stage": "v2",
+    "mastodon_api_version": 9,
+    "redirect_to": "",
+    "software": "starling",
+    "version": "0.0.6",
+    "oauth": {
+      "source": "convention",
+      "authorization_endpoint": "https://{host}/oauth/authorize",
+      "token_endpoint": "https://{host}/oauth/token",
+      "registration_endpoint": "https://{host}/api/v1/apps",
+      "pkce_s256": false
+    },
+    "info": {
+      "software": {
+        "name": "starling",
+        "version": "0.0.6"
+      },
+      "protocols": [
+        "activitypub"
+      ],
+      "open_registrations": false,
+      "usage": {
+        "users": {
+          "total": 1,
+          "activeMonth": 0
+        },
+        "localPosts": 16
+      },
+      "mastodon_version": "4.6.0-compatible+starling-0.0.6",
+      "api_versions": {
+        "mastodon": 9
+      },
+      "nodeinfo_checked_at": "2026-12-06T00:00:00Z"
+    },
+    "probes": {
+      "mastodon_htl": "yes",
+      "misskey_htl": "no",
+      "nodeinfo": "yes",
+      "oauth_metadata": "no",
+      "v2_instance": "yes"
+    },
+    "requests": [
+      "POST /api/notes/timeline",
+      "GET /api/v1/timelines/home",
+      "GET /.well-known/oauth-authorization-server",
+      "GET /api/v2/instance",
+      "GET /.well-known/nodeinfo",
+      "GET /nodeinfo/2.0"
+    ]
+  }
+}

@@ -1,0 +1,152 @@
+{
+  "name": "fitpub",
+  "description": "fitpub 1.3.1(フィットネス記録、2026-12-15 の実測、探索コマンド): Misskey パスは 403 JSON、HTL 401 JSON、メタデータは 404 JSON、/api/v2/instance は 404 ではなく 401 JSON で段階 v1、慣例のエンドポイント。エラー応答は timestamp/status/error/path の形。NodeInfo は 2.2 で、metadata に features/imports/activityTypes を持つ。判定できた 2 台とも同じ(もう 1 台は接続できず未判定)。NodeInfo の instance(サーバー名・説明)と software.homepage(サーバー自身)は削った",
+  "options": {
+    "nodeinfo": true
+  },
+  "responses": {
+    "GET /.well-known/nodeinfo": {
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"links\":[{\"rel\":\"http://nodeinfo.diaspora.software/ns/schema/2.2\",\"href\":\"https://{host}/nodeinfo/2.2\"},{\"rel\":\"http://nodeinfo.diaspora.software/ns/schema/2.1\",\"href\":\"https://{host}/nodeinfo/2.1\"}]}",
+      "headers": {
+        "Cache-Control": "no-cache, no-store, max-age=0, must-revalidate"
+      }
+    },
+    "GET /.well-known/oauth-authorization-server": {
+      "status": 404,
+      "content_type": "application/json",
+      "body": "{\"timestamp\":\"2026-12-15T08:54:00.234+00:00\",\"status\":404,\"error\":\"Not Found\",\"path\":\"/.well-known/oauth-authorization-server\"}",
+      "headers": {
+        "Cache-Control": "no-cache, no-store, max-age=0, must-revalidate"
+      }
+    },
+    "GET /api/v1/timelines/home": {
+      "status": 401,
+      "content_type": "application/json",
+      "body": "{\"timestamp\":\"2026-12-15T08:53:59.222+00:00\",\"status\":401,\"error\":\"Unauthorized\",\"path\":\"/api/v1/timelines/home\"}",
+      "headers": {
+        "Cache-Control": "no-cache, no-store, max-age=0, must-revalidate"
+      }
+    },
+    "GET /api/v2/instance": {
+      "status": 401,
+      "content_type": "application/json",
+      "body": "{\"timestamp\":\"2026-12-15T08:54:01.214+00:00\",\"status\":401,\"error\":\"Unauthorized\",\"path\":\"/api/v2/instance\"}",
+      "headers": {
+        "Cache-Control": "no-cache, no-store, max-age=0, must-revalidate"
+      }
+    },
+    "GET /nodeinfo/2.2": {
+      "status": 200,
+      "content_type": "application/json;profile=\"http://nodeinfo.diaspora.software/ns/schema/2.2#\"",
+      "body": "{\"version\":\"2.2\",\"software\":{\"name\":\"fitpub\",\"version\":\"1.3.1\",\"repository\":\"https://codeberg.org/fitpub/fitpub\"},\"protocols\":[\"activitypub\"],\"services\":{\"inbound\":[],\"outbound\":[]},\"openRegistrations\":true,\"usage\":{\"users\":{\"total\":11,\"activeHalfyear\":11,\"activeMonth\":9,\"activeWeek\":8},\"localPosts\":1920},\"metadata\":{\"features\":[\"activity-images\",\"privacy-zones\",\"weather\",\"manual-activities\"],\"imports\":[\"fit\",\"gpx\",\"batch-upload\"],\"activityTypes\":[\"run\",\"ride\",\"hike\",\"walk\",\"swim\",\"alpine_ski\",\"backcountry_ski\",\"nordic_ski\",\"snowboard\",\"rowing\",\"kayaking\",\"canoeing\",\"inline_skating\",\"rock_climbing\",\"mountaineering\",\"tennis\",\"fistball\",\"yoga\",\"pilates\",\"workout\",\"multi_sport\",\"other\"]}}",
+      "headers": {
+        "Cache-Control": "no-cache, no-store, max-age=0, must-revalidate"
+      }
+    },
+    "POST /api/notes/timeline": {
+      "status": 403,
+      "content_type": "application/json",
+      "body": "{\"timestamp\":\"2026-12-15T08:53:58.880+00:00\",\"status\":403,\"error\":\"Forbidden\",\"path\":\"/api/notes/timeline\"}",
+      "headers": {
+        "Cache-Control": "no-cache, no-store, max-age=0, must-revalidate"
+      }
+    }
+  },
+  "default": {
+    "status": 404,
+    "content_type": "text/html; charset=utf-8",
+    "body": "<!DOCTYPE html><html></html>"
+  },
+  "expect": {
+    "api": "mastodon",
+    "auth": "mastodon-oauth",
+    "oauth_metadata": false,
+    "pkce_s256": false,
+    "undetermined": false,
+    "reason": "",
+    "mastodon_stage": "v1",
+    "redirect_to": "",
+    "software": "fitpub",
+    "version": "1.3.1",
+    "oauth": {
+      "source": "convention",
+      "authorization_endpoint": "https://{host}/oauth/authorize",
+      "token_endpoint": "https://{host}/oauth/token",
+      "registration_endpoint": "https://{host}/api/v1/apps",
+      "pkce_s256": false
+    },
+    "info": {
+      "software": {
+        "name": "fitpub",
+        "version": "1.3.1",
+        "repository": "https://codeberg.org/fitpub/fitpub"
+      },
+      "protocols": [
+        "activitypub"
+      ],
+      "open_registrations": true,
+      "usage": {
+        "users": {
+          "total": 11,
+          "activeMonth": 9
+        },
+        "localPosts": 1920
+      },
+      "metadata": {
+        "features": [
+          "activity-images",
+          "privacy-zones",
+          "weather",
+          "manual-activities"
+        ],
+        "imports": [
+          "fit",
+          "gpx",
+          "batch-upload"
+        ],
+        "activityTypes": [
+          "run",
+          "ride",
+          "hike",
+          "walk",
+          "swim",
+          "alpine_ski",
+          "backcountry_ski",
+          "nordic_ski",
+          "snowboard",
+          "rowing",
+          "kayaking",
+          "canoeing",
+          "inline_skating",
+          "rock_climbing",
+          "mountaineering",
+          "tennis",
+          "fistball",
+          "yoga",
+          "pilates",
+          "workout",
+          "multi_sport",
+          "other"
+        ]
+      },
+      "nodeinfo_checked_at": "2026-12-06T00:00:00Z"
+    },
+    "probes": {
+      "mastodon_htl": "yes",
+      "misskey_htl": "no",
+      "nodeinfo": "yes",
+      "oauth_metadata": "no",
+      "v2_instance": "no"
+    },
+    "requests": [
+      "POST /api/notes/timeline",
+      "GET /api/v1/timelines/home",
+      "GET /.well-known/oauth-authorization-server",
+      "GET /api/v2/instance",
+      "GET /.well-known/nodeinfo",
+      "GET /nodeinfo/2.2"
+    ]
+  }
+}
