@@ -17,16 +17,25 @@
 // falls back to running without deferral, with the reason in the
 // report.
 //
+// Vector-registered names are rechecked by a small rotation
+// (-vector-recheck): the oldest confirmations are re-probed on one
+// host each and compared with the verdict known.json records. A
+// mismatch is flagged in the report; known.json and the vectors are
+// never rewritten automatically, and a match only advances the
+// rotation in the queue state.
+//
 // One request at a time, at most one a second over the whole run. It is a
 // feedback loop outside the fediprobe core; drafts are adopted by hand.
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -58,9 +67,11 @@ func main() {
 	deferPartial := flag.Duration("defer-partial", discover.DefaultDeferPartial, "defer a partly probed name this long (negative: never defer)")
 	deferUndetermined := flag.Duration("defer-undetermined", discover.DefaultDeferUndetermined, "retry an all-undetermined name after this long (negative: never defer)")
 	deferNoCandidate := flag.Duration("defer-no-candidate", discover.DefaultDeferNoCandidate, "defer a name without a candidate host this long (negative: never defer)")
+	vectorRecheck := flag.Int("vector-recheck", 2, "re-probe this many vector-registered names per run (oldest confirmation first, one host each, separate from -max-hosts; 0 disables)")
+	vectorsDir := flag.String("vectors", "spec/vectors", "directory of the adopted vectors, read for the version a vector recorded")
 	flag.Parse()
 	if flag.NArg() != 0 || *interval < time.Second {
-		fmt.Fprintln(os.Stderr, "usage: fediprobe-discover [-out dir] [-known file] [-recheck d] [-fedidb url] [-misskey url] [-misskey-pages n] [-max-hosts n] [-per-name n] [-recent d] [-interval d>=1s] [-timeout d] [-body-limit n] [-names a,b,c] [-also-mastodon] [-state file] [-state-out file] [-defer-probed d] [-defer-partial d] [-defer-undetermined d] [-defer-no-candidate d]")
+		fmt.Fprintln(os.Stderr, "usage: fediprobe-discover [-out dir] [-known file] [-recheck d] [-fedidb url] [-misskey url] [-misskey-pages n] [-max-hosts n] [-per-name n] [-recent d] [-interval d>=1s] [-timeout d] [-body-limit n] [-names a,b,c] [-also-mastodon] [-state file] [-state-out file] [-defer-probed d] [-defer-partial d] [-defer-undetermined d] [-defer-no-candidate d] [-vector-recheck n] [-vectors dir]")
 		os.Exit(2)
 	}
 	k, err := discover.LoadKnown(*known)
@@ -100,6 +111,7 @@ func main() {
 		State: state, StateError: stateError,
 		DeferProbed: *deferProbed, DeferPartial: *deferPartial,
 		DeferUndetermined: *deferUndetermined, DeferNoCandidate: *deferNoCandidate,
+		VectorRecheck: *vectorRecheck, VectorTargets: vectorTargets(k, *vectorsDir),
 	})
 	if err := discover.Write(*out, r); err != nil {
 		fail(err)
@@ -116,6 +128,53 @@ func main() {
 func fail(err error) {
 	fmt.Fprintln(os.Stderr, "fediprobe-discover:", err)
 	os.Exit(1)
+}
+
+// vectorTargets builds the recheck rotation's targets from the
+// known entries: every vector entry, with the version its own
+// vector recorded (expect.software / expect.version, falling back
+// to the NodeInfo in expect.info) as reference information. A
+// vector file that cannot be read just leaves the version empty;
+// the version never decides anything on its own.
+func vectorTargets(k discover.Known, vectorsDir string) []discover.VectorTarget {
+	var out []discover.VectorTarget
+	for _, e := range k.Entries {
+		if e.Status != discover.StatusVector {
+			continue
+		}
+		t := discover.VectorTarget{Name: e.Name, Verdict: e.Verdict, CheckedAt: e.CheckedAt, Aliases: e.Aliases}
+		for _, v := range e.Vectors {
+			b, err := os.ReadFile(filepath.Join(vectorsDir, v+".json"))
+			if err != nil {
+				continue
+			}
+			var vec struct {
+				Expect struct {
+					Software string `json:"software"`
+					Version  string `json:"version"`
+					Info     *struct {
+						Software *struct {
+							Name    string `json:"name"`
+							Version string `json:"version"`
+						} `json:"software"`
+					} `json:"info"`
+				} `json:"expect"`
+			}
+			if json.Unmarshal(b, &vec) != nil {
+				continue
+			}
+			name, version := vec.Expect.Software, vec.Expect.Version
+			if name == "" && vec.Expect.Info != nil && vec.Expect.Info.Software != nil {
+				name, version = vec.Expect.Info.Software.Name, vec.Expect.Info.Software.Version
+			}
+			if discover.Key(name) == discover.Key(e.Name) && version != "" {
+				t.Version = version
+				break
+			}
+		}
+		out = append(out, t)
+	}
+	return out
 }
 
 // splitNames splits -names at commas, dropping blanks.

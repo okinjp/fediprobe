@@ -130,6 +130,25 @@ func SummaryMarkdown(r Report) string {
 	if len(r.Summary.Verdicts) > 0 {
 		fmt.Fprintf(&b, "- 判定の内訳(ホスト単位): %s\n", countLine(r.Summary.Verdicts))
 	}
+	if r.Summary.Rechecked > 0 {
+		counts := map[string]int{}
+		for _, rc := range r.VectorRecheck {
+			counts[rc.Result]++
+		}
+		fmt.Fprintf(&b, "- ベクタ再確認: %d 実装 / %d ホスト / %d リクエスト(%s)\n",
+			r.Summary.Rechecked, r.Summary.RecheckHosts, r.Summary.RecheckRequests, countLine(counts))
+		for _, rc := range r.VectorRecheck {
+			if rc.Result != RecheckMismatch {
+				continue
+			}
+			line := fmt.Sprintf("- 要確認(ベクタ再確認): %s — known.json の判定「%s」、今回の観測「%s」",
+				rc.Name, rc.KnownVerdict, rc.ObservedVerdict)
+			if rc.VersionChanged {
+				line += fmt.Sprintf("(版 %s → %s)", rc.KnownVersion, rc.ObservedVersion)
+			}
+			b.WriteString(line + "。ベクタと known.json は自動では書き換えない\n")
+		}
+	}
 	fmt.Fprintf(&b, "- FediDB: %d 実装、候補取得 %d リクエスト", r.Sources.FediDB.Software, r.Sources.FediDB.Requests)
 	if r.Sources.FediDB.Error != "" {
 		fmt.Fprintf(&b, "、エラー: %s", r.Sources.FediDB.Error)
@@ -210,6 +229,24 @@ func Markdown(r Report) string {
 		}
 	}
 	b.WriteString("\n下書きは probe 中に受けた応答をそのまま spec/vectors の形にしたもの。人が見て、名前・説明・本文を整えてから spec/vectors に移す(自動では足さない)。「再現せず」は下書きを手元で再生した判定が実際の判定と食い違ったもの(本文の切り詰めなど)。\n\n")
+	if len(r.VectorRecheck) > 0 {
+		b.WriteString("## ベクタ再確認\n\n")
+		b.WriteString("known.json で `vector` の実装のうち、確認の古いものから枠の分だけ 1 台ずつ probe し直したもの。一致は回転が進むだけで、known.json とベクタは自動では書き換えない。食い違いは「要確認」で、版の変化だけでは食い違いにしない(参考に併記する)。\n\n")
+		b.WriteString("| 実装 | known の判定 | 観測した判定 | 結果 | 版(known → 観測) | ホスト | リクエスト |\n|---|---|---|---|---|---|---|\n")
+		for _, rc := range r.VectorRecheck {
+			result := rc.Result
+			if rc.Result == RecheckMismatch {
+				result = "要確認(mismatch)"
+			}
+			ver := "—"
+			if rc.KnownVersion != "" || rc.ObservedVersion != "" {
+				ver = rc.KnownVersion + " → " + rc.ObservedVersion
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %d |\n", cell(rc.Name),
+				cell(rc.KnownVerdict), cell(rc.ObservedVerdict), cell(result), cell(ver), cell(rc.Host), rc.Requests)
+		}
+		b.WriteString("\n")
+	}
 	if unprobed > 0 {
 		fmt.Fprintf(&b, "## probe していない未知の実装(%d、ホストの多い順に %d まで)\n\n", unprobed, unprobedListed)
 		b.WriteString("| 実装 | FediDB インスタンス | mi のホスト | 理由 |\n|---|---|---|---|\n")

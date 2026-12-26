@@ -1,5 +1,5 @@
 {
-  "description": "fediprobe-discover が probe しない実装名。比較は小文字にし、英数字以外(. - _ 空白)を除いて行う(iceshrimp.net と FediDB の iceshrimp-net は同じ)。各項目: name、status(vector: spec/vectors で挙動をカバー済み。再確認しない / checked: probe 済みでベクタなし。未対応・未判定を含む。checked_at から -recheck(既定 180 日)過ぎたら再び候補にする)、verdict(fediprobe の判定)、checked_at(YYYY-MM-DD)、aliases(同じ実装の別名。これも probe しない)、vectors(カバーするベクタ)、note。旧形式の文字列だけの項目は status vector として読む。新しい実装を調べたら、ベクタを足したものは vector、足さなかったものは checked で登録する。",
+  "description": "fediprobe-discover が probe しない実装名。比較は小文字にし、英数字以外(. - _ 空白)を除いて行う(iceshrimp.net と FediDB の iceshrimp-net は同じ)。各項目: name、status(vector: spec/vectors で挙動をカバー済み。探索コマンドの回転枠で少しずつ再確認する / checked: probe 済みでベクタなし。未対応・未判定を含む。checked_at から -recheck(既定 180 日)過ぎたら再び候補にする)、verdict(fediprobe の判定)、checked_at(YYYY-MM-DD)、aliases(同じ実装の別名。これも probe しない)、vectors(カバーするベクタ)、note。旧形式の文字列だけの項目は status vector として読む。新しい実装を調べたら、ベクタを足したものは vector、足さなかったものは checked で登録する。",
   "updated": "2026-12-26",
   "names": [
     {"name": "activityrelay", "status": "checked", "verdict": "none", "checked_at": "2026-12-06", "note": "2026-12-06 の探索コマンド(1 台、リレー)"},

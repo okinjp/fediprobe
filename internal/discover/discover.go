@@ -69,6 +69,14 @@ type Config struct {
 	DeferUndetermined time.Duration
 	DeferNoCandidate  time.Duration
 
+	// VectorRecheck is the vector recheck rotation's frame: how many
+	// vector-registered names (VectorTargets) one run re-probes on a
+	// single host each, in a budget separate from MaxHosts (see
+	// recheck.go). 0 disables the rotation. A named run (Names set)
+	// ignores it: the names asked for are the whole run.
+	VectorRecheck int
+	VectorTargets []VectorTarget
+
 	// Base is the transport under the pacing and recording; nil uses the
 	// core's (fediprobe.New: non-public addresses refused, no proxy).
 	// Tests set it with AllowPrivate.
@@ -88,7 +96,10 @@ type Report struct {
 	Recheck     []string       `json:"recheck,omitempty"` // known names whose check is old, candidates again
 	Names       int            `json:"names"`             // distinct software names collected
 	Unknown     []UnknownName  `json:"unknown"`
-	Probed      int            `json:"probed_hosts"`
+	// VectorRecheck holds the vector recheck rotation's results
+	// (known names, so not part of Unknown).
+	VectorRecheck []RecheckResult `json:"vector_recheck,omitempty"`
+	Probed        int             `json:"probed_hosts"`
 	// Scanned is how many unknown names the probe loop examined
 	// (probed, deferred, without a candidate, or stopped by a source
 	// error). Names past the host limit are not scanned, so this is
@@ -112,6 +123,13 @@ type Summary struct {
 	Scanned     int            `json:"scanned_names"`
 	Skipped     map[string]int `json:"skipped,omitempty"`
 	Verdicts    map[string]int `json:"verdicts,omitempty"`
+	// The recheck rotation, counted apart from the unknown queue:
+	// names attempted, hosts probed, requests spent, and how many
+	// came back different from known.json (a person's call).
+	Rechecked       int `json:"rechecked_names,omitempty"`
+	RecheckHosts    int `json:"recheck_hosts,omitempty"`
+	RecheckRequests int `json:"recheck_requests,omitempty"`
+	RecheckMismatch int `json:"recheck_mismatches,omitempty"`
 }
 
 // Sources says what each source gave.
@@ -174,8 +192,9 @@ type Host struct {
 	Reported string            `json:"reported_version,omitempty"` // by the source
 	Server   *fediprobe.Server `json:"server,omitempty"`
 	Error    string            `json:"error,omitempty"`
-	Draft    string            `json:"draft,omitempty"`  // vectors-draft/<name>.json
-	Replay   string            `json:"replay,omitempty"` // "ok" or why the draft does not reproduce the verdict
+	Requests int               `json:"requests,omitempty"` // requests the probe spent on this host
+	Draft    string            `json:"draft,omitempty"`    // vectors-draft/<name>.json
+	Replay   string            `json:"replay,omitempty"`   // "ok" or why the draft does not reproduce the verdict
 }
 
 // Key is the comparison form of a software name: lower case, letters and
@@ -197,6 +216,11 @@ type run struct {
 	sourceClient *http.Client
 	prober       *fediprobe.Prober
 	drafts       map[string][]byte
+	// vtargets maps every key (name and aliases) of this run's
+	// recheck rotation frame to its target; vselected keeps the
+	// frame's order.
+	vtargets  map[string]*VectorTarget
+	vselected []VectorTarget
 }
 
 // Result is a finished run: the report, the draft files by name and
@@ -214,6 +238,10 @@ type nameEntry struct {
 	// prev is the queue-state entry this name carried into the run.
 	prev     *StateEntry
 	deferred time.Time // when it becomes a candidate again; zero: now
+	// vtarget is set when this name is in the run's vector recheck
+	// frame: it is a known name collected only so the rotation can
+	// probe one of its hosts, and never joins the unknown queue.
+	vtarget *VectorTarget
 }
 
 // Run collects, compares and probes. A failing source is reported and the
@@ -274,7 +302,7 @@ func Run(ctx context.Context, cfg Config) Result {
 				"body_limit": cfg.BodyLimit, "names": cfg.Names, "also_mastodon": cfg.AlsoMastodon,
 				"defer_probed": cfg.DeferProbed.String(), "defer_partial": cfg.DeferPartial.String(),
 				"defer_undetermined": cfg.DeferUndetermined.String(), "defer_no_candidate": cfg.DeferNoCandidate.String(),
-				"state_entries": stateEntries(cfg.State),
+				"state_entries": stateEntries(cfg.State), "vector_recheck": cfg.VectorRecheck,
 			},
 			Sources:    Sources{FediDB: SourceFediDB{URL: cfg.FediDB}, Misskey: SourceMisskey{URL: cfg.Misskey}},
 			KnownNames: len(cfg.Known),
@@ -282,9 +310,37 @@ func Run(ctx context.Context, cfg Config) Result {
 			StateError: cfg.StateError,
 		},
 	}
+	// The vector recheck rotation's frame for this run, picked
+	// before collecting: the picked names are collected like unknown
+	// ones (their candidate hosts are needed) instead of being
+	// dropped as known. The retry spacing for an inconclusive
+	// recheck is the undetermined deferral, the same interval the
+	// unknown side gives an undetermined name. A named run has no
+	// rotation: the names asked for are the whole run.
+	prevRechecks := map[string]RecheckState{}
+	if cfg.State != nil {
+		for _, rs := range cfg.State.Rechecks {
+			prevRechecks[rs.Key] = rs
+		}
+	}
+	if len(cfg.Names) == 0 {
+		d.vselected = selectVectorTargets(cfg.VectorTargets, prevRechecks, cfg.VectorRecheck, cfg.DeferUndetermined, now())
+	}
+	d.vtargets = map[string]*VectorTarget{}
+	for i := range d.vselected {
+		t := &d.vselected[i]
+		d.vtargets[Key(t.Name)] = t
+		for _, a := range t.Aliases {
+			d.vtargets[Key(a)] = t
+		}
+	}
+
 	known := map[string]bool{}
 	for _, n := range cfg.Known {
 		known[Key(n)] = true
+	}
+	for k := range d.vtargets {
+		delete(known, k) // collected for the rotation, not as unknown
 	}
 	only := map[string]string{} // Key → the name as given
 	for _, n := range cfg.Names {
@@ -462,6 +518,9 @@ func Run(ctx context.Context, cfg Config) Result {
 				e.deferred = d.deferredUntil(*p, now())
 			}
 		}
+		if t := d.vtargets[e.Key]; t != nil {
+			e.vtarget = t
+		}
 	}
 
 	// 2. order the unknown names: candidates now first, deferred
@@ -485,6 +544,9 @@ func Run(ctx context.Context, cfg Config) Result {
 	// 3. probe up to PerName hosts of each, MaxHosts in all
 	fedidbOK := d.report.Sources.FediDB.Error == ""
 	for _, e := range list {
+		if e.vtarget != nil {
+			continue // the recheck rotation probes it below, apart from the queue
+		}
 		if e.Skipped != "" {
 			continue
 		}
@@ -551,10 +613,43 @@ func Run(ctx context.Context, cfg Config) Result {
 			d.report.Probed++
 		}
 	}
+	// The recheck rotation, after the unknown queue: its budget is
+	// its own frame, so the queue's host limit does not starve it
+	// and it does not slow the queue. A target no source listed is
+	// recorded as not_in_sources (an attempt, so it does not hold
+	// the frame next week either).
+	var rechecks []RecheckResult
+	for i := range d.vselected {
+		t := d.vselected[i]
+		if ctx.Err() != nil {
+			break // the rest are simply not attempted this run
+		}
+		var e *nameEntry
+		for _, k := range append([]string{t.Name}, t.Aliases...) {
+			if x := names[Key(k)]; x != nil {
+				e = x
+				break
+			}
+		}
+		if e == nil {
+			rechecks = append(rechecks, RecheckResult{
+				Name: t.Name, KnownVerdict: t.Verdict, KnownVersion: t.Version,
+				Result: RecheckNotInSources,
+			})
+			continue
+		}
+		rechecks = append(rechecks, d.recheckOne(ctx, e, t, &fedidbOK, addCandidate, exclude))
+	}
+	d.report.VectorRecheck = rechecks
+
 	for _, e := range list {
+		if e.vtarget != nil {
+			continue // known names are not part of the unknown list
+		}
 		d.report.Unknown = append(d.report.Unknown, e.UnknownName)
 	}
 	state := d.nextState(list, prevState, known, now())
+	state.Rechecks = nextRecheckState(rechecks, prevRechecks, cfg.VectorTargets, now())
 	// The report's undetermined attempt counts come from the new
 	// state, so a name that needs a person's call is visible there.
 	byKey := map[string]StateEntry{}
@@ -580,12 +675,15 @@ func (d *run) nextState(list []*nameEntry, prev map[string]*StateEntry, known ma
 	nowS := now.UTC().Format(time.RFC3339)
 	out := map[string]StateEntry{}
 	for key, p := range prev {
-		if known[key] {
+		if known[key] || d.vtargets[key] != nil {
 			continue
 		}
 		out[key] = *p
 	}
 	for _, e := range list {
+		if e.vtarget != nil {
+			continue // a known name in the recheck frame is not queue state
+		}
 		se := StateEntry{Key: e.Key, Class: StateSeen, FirstSeen: nowS}
 		if e.prev != nil {
 			se = *e.prev
@@ -643,6 +741,16 @@ func summarize(r Report) Summary {
 		Unknown: len(r.Unknown), ProbedHosts: r.Probed, Scanned: r.Scanned,
 		Skipped: map[string]int{}, Verdicts: map[string]int{},
 	}
+	for _, rc := range r.VectorRecheck {
+		s.Rechecked++
+		if rc.Host != "" {
+			s.RecheckHosts++
+		}
+		s.RecheckRequests += rc.Requests
+		if rc.Result == RecheckMismatch {
+			s.RecheckMismatch++
+		}
+	}
 	for _, u := range r.Unknown {
 		if len(u.Hosts) > 0 {
 			s.ProbedNames++
@@ -695,6 +803,11 @@ func sortedCandidates(m map[string]*candidate) []*candidate {
 
 // pick takes up to PerName candidates from different registrable domains.
 func (d *run) pick(e *nameEntry) []*candidate {
+	return d.pickN(e, d.cfg.PerName)
+}
+
+// pickN takes up to n candidates from different registrable domains.
+func (d *run) pickN(e *nameEntry, n int) []*candidate {
 	var out []*candidate
 	domains := map[string]bool{}
 	for _, c := range sortedCandidates(e.candidates) {
@@ -704,7 +817,7 @@ func (d *run) pick(e *nameEntry) []*candidate {
 		}
 		domains[r] = true
 		out = append(out, c)
-		if len(out) == d.cfg.PerName {
+		if len(out) == n {
 			break
 		}
 	}
@@ -739,6 +852,7 @@ func (d *run) probe(ctx context.Context, e *nameEntry, c *candidate) Host {
 	opts := fediprobe.Options{NodeInfo: true, AlsoMastodon: d.cfg.AlsoMastodon}
 	s, err := d.prober.Probe(ctx, c.Host, opts)
 	d.tr.record(nil)
+	h.Requests = len(tape)
 	if err != nil {
 		if errors.Is(err, fediprobe.ErrNonPublic) {
 			h.Error = "non_public"

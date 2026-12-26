@@ -116,6 +116,13 @@ for e in state["entries"]:
     extra = set(e) - allowed
     if extra:
         sys.exit(f"discover-state: state entry has unexpected fields {sorted(extra)}")
+recheck_allowed = {"key", "name", "known_verdict", "observed_verdict",
+                   "result", "known_version", "observed_version",
+                   "last_checked_at", "last_attempt_at", "attempts"}
+for e in state.get("rechecks", []):
+    extra = set(e) - recheck_allowed
+    if extra:
+        sys.exit(f"discover-state: state recheck has unexpected fields {sorted(extra)}")
 PYEOF
 
 	head=$(branch_head)

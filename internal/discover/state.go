@@ -26,6 +26,13 @@ type State struct {
 	Schema      int          `json:"schema"` // 1
 	GeneratedAt string       `json:"generated_at,omitempty"`
 	Entries     []StateEntry `json:"entries"`
+	// Rechecks is the vector recheck rotation's memory (see
+	// recheck.go). It is an optional addition under schema 1: a
+	// reader that does not know it ignores it, and a state file
+	// without it (every file written before the rotation existed)
+	// reads as an empty rotation. The schema number stays 1 because
+	// nothing already in the file changed meaning.
+	Rechecks []RecheckState `json:"rechecks,omitempty"`
 }
 
 // State classes. The schema can grow more classes later (for example a
@@ -164,6 +171,7 @@ func LoadState(path string) (state State, found bool, err error) {
 func (s State) Bytes() []byte {
 	s.Schema = 1
 	sort.Slice(s.Entries, func(i, j int) bool { return s.Entries[i].Key < s.Entries[j].Key })
+	sort.Slice(s.Rechecks, func(i, j int) bool { return s.Rechecks[i].Key < s.Rechecks[j].Key })
 	if s.Entries == nil {
 		s.Entries = []StateEntry{}
 	}
