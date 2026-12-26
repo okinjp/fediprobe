@@ -212,7 +212,7 @@ go run ./cmd/fediprobe-discover -names yojo-art,letter -also-mastodon  # 名前�
 
 ### CI での定期実行
 
-GitHub Actions の `.github/workflows/discover.yml` が週 1 回、月曜 03:00 UTC(12:00 JST)に走る。手動実行(`workflow_dispatch`)もできる。同時実行は `concurrency` で直列化し、状態ブランチで競合しないようにしてある。
+GitHub Actions の `.github/workflows/discover.yml` が週 1 回、月曜 03:23 UTC(12:23 JST)に走る(毎時 0 分は GitHub 側のスケジュールが混み合って遅延しやすいため、分をずらしてある)。手動実行(`workflow_dispatch`)もできる。同時実行は `concurrency` で直列化し、状態ブランチで競合しないようにしてある。
 
 実行の流れ:
 

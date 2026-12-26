@@ -1,7 +1,7 @@
 name: Discover
 on:
   schedule:
-    - cron: '0 3 * * 1'
+    - cron: '23 3 * * 1'
   workflow_dispatch:
 permissions:
   contents: read
