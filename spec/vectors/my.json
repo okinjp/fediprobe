@@ -1,0 +1,94 @@
+{
+  "name": "my",
+  "description": "my v0.4.5(mycroblog/my、2026-12-26 の実測、確かめたのは 1 台だけ): 独自 API の実装で、Misskey の HTL は 404、Mastodon の HTL は 401 だが、どちらも application/problem+json の独自形式(404 は type が about:blank、401 は type が /api/v1/problems/unauthenticated で title が日本語)で、Misskey・Mastodon のエラー形式ではないため API とは判定しない。NodeInfo は 2.1 のみで、Content-Type に profile パラメータが付く。ホームページ(SPA)に IndieAuth の link は無い。NodeInfo の metadata(maintainer の名前・メールアドレス、サーバーの説明・名前、スタッフアカウント)とホームページの HTML 本文は削った",
+  "options": {
+    "nodeinfo": true
+  },
+  "responses": {
+    "GET /": {
+      "status": 200,
+      "content_type": "text/html; charset=utf-8",
+      "body": "<!doctype html>\n<html lang=\"ja\" dir=\"ltr\">\n<head>\n<meta charset=\"utf-8\">\n<title>{host}</title>\n</head>\n<body>\n<div id=\"root\"></div>\n</body>\n</html>\n"
+    },
+    "GET /.well-known/nodeinfo": {
+      "status": 200,
+      "content_type": "application/json; charset=utf-8",
+      "body": "{\"links\":[{\"rel\":\"http://nodeinfo.diaspora.software/ns/schema/2.1\",\"href\":\"https://{host}/nodeinfo/2.1\"}]}\n",
+      "headers": {
+        "Cache-Control": "public, max-age=60"
+      }
+    },
+    "GET /api/v1/timelines/home": {
+      "status": 401,
+      "content_type": "application/problem+json",
+      "body": "{\"request_id\":\"01a2b158-005c-7802-a326-07f3dd042987\",\"status\":401,\"title\":\"この操作にはログインが必要です。\",\"type\":\"/api/v1/problems/unauthenticated\"}\n",
+      "headers": {
+        "Cache-Control": "no-store"
+      }
+    },
+    "GET /nodeinfo/2.1": {
+      "status": 200,
+      "content_type": "application/json; profile=\"http://nodeinfo.diaspora.software/ns/schema/2.1#\"",
+      "body": "{\"version\":\"2.1\",\"software\":{\"name\":\"my\",\"version\":\"v0.4.5\",\"repository\":\"https://github.com/mycroblog/my\"},\"protocols\":[\"activitypub\"],\"services\":{\"inbound\":[],\"outbound\":[]},\"openRegistrations\":false,\"usage\":{\"users\":{\"total\":107},\"localPosts\":3881}}\n",
+      "headers": {
+        "Cache-Control": "public, max-age=60"
+      }
+    },
+    "POST /api/notes/timeline": {
+      "status": 404,
+      "content_type": "application/problem+json",
+      "body": "{\"type\":\"about:blank\",\"title\":\"見つかりませんでした。削除されたか、リンクが間違っている可能性があります。リンクを確かめるか、前の画面に戻ってください。\",\"status\":404,\"request_id\":\"01a2b157-ff90-7c9d-b578-a9ee465fc096\"}\n",
+      "headers": {
+        "Cache-Control": "no-store"
+      }
+    }
+  },
+  "default": {
+    "status": 404,
+    "content_type": "text/html; charset=utf-8",
+    "body": "<!DOCTYPE html><html></html>"
+  },
+  "expect": {
+    "api": "",
+    "auth": "",
+    "oauth_metadata": false,
+    "pkce_s256": false,
+    "undetermined": false,
+    "reason": "",
+    "mastodon_stage": "",
+    "redirect_to": "",
+    "software": "my",
+    "version": "v0.4.5",
+    "info": {
+      "software": {
+        "name": "my",
+        "version": "v0.4.5",
+        "repository": "https://github.com/mycroblog/my"
+      },
+      "protocols": [
+        "activitypub"
+      ],
+      "open_registrations": false,
+      "usage": {
+        "users": {
+          "total": 107
+        },
+        "localPosts": 3881
+      },
+      "nodeinfo_checked_at": "2026-12-06T00:00:00Z"
+    },
+    "probes": {
+      "indieauth": "no",
+      "mastodon_htl": "no",
+      "misskey_htl": "no",
+      "nodeinfo": "yes"
+    },
+    "requests": [
+      "POST /api/notes/timeline",
+      "GET /api/v1/timelines/home",
+      "GET /",
+      "GET /.well-known/nodeinfo",
+      "GET /nodeinfo/2.1"
+    ]
+  }
+}

@@ -1,6 +1,6 @@
 {
   "description": "fediprobe-discover が probe しない実装名。比較は小文字にし、英数字以外(. - _ 空白)を除いて行う(iceshrimp.net と FediDB の iceshrimp-net は同じ)。各項目: name、status(vector: spec/vectors で挙動をカバー済み。再確認しない / checked: probe 済みでベクタなし。未対応・未判定を含む。checked_at から -recheck(既定 180 日)過ぎたら再び候補にする)、verdict(fediprobe の判定)、checked_at(YYYY-MM-DD)、aliases(同じ実装の別名。これも probe しない)、vectors(カバーするベクタ)、note。旧形式の文字列だけの項目は status vector として読む。新しい実装を調べたら、ベクタを足したものは vector、足さなかったものは checked で登録する。",
-  "updated": "2026-12-15",
+  "updated": "2026-12-26",
   "names": [
     {"name": "activityrelay", "status": "checked", "verdict": "none", "checked_at": "2026-12-06", "note": "2026-12-06 の探索コマンド(1 台、リレー)"},
     {"name": "akkoma", "status": "vector", "verdict": "mastodon / mastodon-oauth(v1)", "checked_at": "2026-12-08", "vectors": ["akkoma"], "note": "SURVEY 追補 2(3 台ともメタデータなし)・追補 5(3.20.0、v2 instance は 404 で v1。Pleroma 2.7 以降と違う)"},
@@ -59,6 +59,7 @@
     {"name": "misskey", "status": "vector", "verdict": "misskey / miauth", "checked_at": "2026-12-06", "vectors": ["misskey-miauth"]},
     {"name": "mitra", "status": "vector", "verdict": "mastodon / mastodon-oauth", "checked_at": "2026-12-06", "vectors": ["mitra"], "note": "text/plain の 401"},
     {"name": "mobilizon", "status": "checked", "verdict": "none", "checked_at": "2026-12-06", "note": "SURVEY 追補 2。NodeInfo の Content-Type はベクタ nodeinfo-profile-parameter"},
+    {"name": "my", "status": "vector", "verdict": "none", "checked_at": "2026-12-26", "vectors": ["my"], "note": "SURVEY 追補 7(おきの名指しで 1 台だけ probe。全 3 インスタンス中の 1 台。Mastodon の HTL は 401 だが problem+json の独自形式で API とは判定しない。v0.4.5)"},
     {"name": "neodb", "status": "vector", "verdict": "mastodon / mastodon-oauth", "checked_at": "2026-12-06", "vectors": ["mastodon-pkce"], "note": "SURVEY: FediDB 11〜50 位"},
     {"name": "nodebb", "status": "checked", "verdict": "none", "checked_at": "2026-12-06", "note": "SURVEY: 上位 10"},
     {"name": "openspace", "status": "checked", "verdict": "none", "checked_at": "2026-12-06", "note": "SURVEY: FediDB 11〜50 位"},
